@@ -8,9 +8,9 @@ KEV), highly likely to be exploited (EPSS), freshly rated maximum severity, or f
 by the vendor advisory itself.
 
 The name is `gardiave`. Checked on 2026-12-13: 0 GitHub repositories, free on PyPI,
-free on npm, repository `zeekfps/gardiave` available.
+free on npm, repository `zeekylinho/gardiave` available.
 
-Licence MIT. Code: <https://github.com/zeekFPS/gardiave>.
+Licence MIT. Code: <https://github.com/zeekylinho/gardiave>.
 
 ## The problem
 

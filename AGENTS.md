@@ -1,0 +1,38 @@
+# Gardiave
+
+- **But** : veille de vulnérabilités par technologie, avec des alertes rares et justes. Une CVE produit au plus une alerte, et seulement si elle est actionnable (KEV, EPSS, CVSS 10 mûr, advisory éditeur). Application locale, licence MIT (README.md).
+
+- **Où travailler** :
+  - `app/pipeline.py` : sélection des CVE candidates, évaluation, regroupement par techno, formats d'alerte.
+  - `app/scoring.py` : moteur anti-bruit, P0 / P1 / P2. Règles en tête de fichier, c'est la référence.
+  - `app/ingest.py`, `app/osv.py`, `app/advisories.py`, `app/incremental.py` : entrées (KEV, EPSS, flux NVD, CVE v5, OSV, RSS éditeurs).
+  - `app/families.py`, `app/categories.py` : regroupement du catalogue CPE en familles lisibles (PHP, Microsoft Office...).
+  - `app/detect.py` : détection de l'inventaire depuis `requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`, CSV.
+  - `app/api.py` : API FastAPI (inventaire, canaux, alertes, suivi). `app/tracking.py` : états des alertes.
+  - `app/notify/` : `teams.py`, `slack.py`, `discord.py`, `mail.py`.
+  - `app/cli.py` : `init`, `fetch`, `ingest`, `catalog`, `dry-run`, etc.
+  - `app/db.py`, `app/config.py` : schéma SQLite et configuration par variable d'environnement.
+  - `ui/src` : interface React/Vite. `ui/dist` est construit dans l'image Docker et reste hors git.
+  - `tests/` : pytest, fixtures dans `tests/fixtures/`.
+  - `docs/` : captures d'écran et vidéo de démo, pas du code.
+
+- **Commandes utiles** :
+  - `.venv/bin/python -m pytest -q` : tests.
+  - `.venv/bin/python -m app.cli dry-run --technos teamviewer,php --since 2026-11-01` : passe en simulation, aucun envoi.
+  - `.venv/bin/python -m app.cli init` puis `fetch --year 2026`, `ingest --all --year 2026`, `catalog` (README.md).
+  - `cd ui && npm run build` ; en développement `npm run dev` (ui/package.json).
+  - `sudo docker compose -p gardiave up -d --build` puis `curl http://127.0.0.1:8080/health` (docker-compose.yml, port 8080 lié à localhost).
+
+- **Conventions** :
+  - Les seuils viennent de `app/config.py` et du `.env` (`EPSS_P0`, `CVSS_P0`, `CVE_MATURE_HOURS`, `NEW_WINDOW_HOURS`), jamais de constantes recopiées dans le code métier.
+  - Vocabulaire du domaine : voir `GLOSSARY.md`. On dit une **alerte**, pas un « signal » ou une « notification ».
+  - Les commentaires et libellés d'interface sont en français, le README est en anglais.
+  - Toute nouvelle règle de scoring se teste dans `tests/test_scoring.py` avant de toucher au pipeline.
+
+- **Ne pas toucher** :
+  - `.env` et `data/*.db`, `data/raw` (jamais commités, voir `.gitignore`).
+  - La partie générée de `ui/dist`.
+
+- **Pièges connus** :
+  - Le catalogue ne couvre que 2026 : une techno ancienne sans CVE récentes paraît plus propre qu'elle ne l'est (voir Roadmap dans le README).
+  - `app/api.py` a des écritures protégées par `ADMIN_PASSWORD` (en-tête `X-Admin-Token`) : ne pas retirer ce contrôle pour aller plus vite.
