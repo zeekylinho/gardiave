@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { getRuns } from "./api";
+import { formatDate } from "./format";
 import type { RunRow } from "./types";
 
 export function RunsView() {
@@ -17,7 +18,7 @@ export function RunsView() {
   if (loading) return <p className="runs muted">Chargement…</p>;
   if (error) return <p className="runs error">{error}</p>;
   if (!runs.length) {
-    return <p className="runs muted">Aucun cycle enregistré. Lance « once » pour en produire un.</p>;
+    return <p className="runs muted">Aucun cycle enregistré. Lance-en un depuis Réglages, Cycle et horaires.</p>;
   }
 
   return (
@@ -31,21 +32,32 @@ export function RunsView() {
             <th>P1</th>
             <th>Créées</th>
             <th>Groupes</th>
-            <th>Poussées</th>
+            <th>En attente</th>
+            <th>Résultat</th>
           </tr>
         </thead>
         <tbody>
           {runs.map((run) => {
-            const s = run.stats as Record<string, number>;
+            const s = run.stats;
+            const problems = [
+              s.error,
+              ...Object.entries(s.source_errors ?? {}).map(([name, why]) => `${name} : ${why}`),
+              ...(s.receipts ?? []).filter((r) => !r.ok).map((r) => `${r.channel} : ${r.detail}`),
+            ].filter(Boolean);
+            const sent = (s.receipts ?? []).filter((r) => r.ok && r.channel !== "dryrun").map((r) => r.channel);
             return (
               <tr key={run.id}>
-                <td>{run.started_at ? new Date(run.started_at).toLocaleString("fr-FR") : "—"}</td>
-                <td>{s.candidates ?? "—"}</td>
-                <td>{s.P0 ?? "—"}</td>
-                <td>{s.P1 ?? "—"}</td>
-                <td>{s.created ?? "—"}</td>
-                <td>{s.groups ?? "—"}</td>
-                <td>{s.pushed ?? "—"}</td>
+                <td>{formatDate(run.started_at, true)}</td>
+                <td>{s.candidates ?? 0}</td>
+                <td>{s.P0 ?? 0}</td>
+                <td>{s.P1 ?? 0}</td>
+                <td>{s.created ?? 0}</td>
+                <td>{s.groups ?? 0}</td>
+                <td>{s.held ?? 0}</td>
+                <td className={problems.length ? "error" : ""}>
+                  {problems.length ? problems.join(" ; ") : sent.length ? `envoyé : ${sent.join(", ")}`
+                    : s.groups ? "aucun canal relié" : "rien à envoyer"}
+                </td>
               </tr>
             );
           })}

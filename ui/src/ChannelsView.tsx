@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
-import { clearChannel, getChannels2, setChannel, testChannel } from "./api";
-import type { ChannelInfo2 } from "./api";
-import { useTokenGate } from "./useTokenGate";
+import { clearChannel, getChannels, setChannel, testChannel } from "./api";
+import type { Channel } from "./api";
+import { Field, useSettings } from "./useSettings";
 
 /**
  * Logos des plateformes en SVG inline : pas de dependance, pas de requete
@@ -78,18 +78,17 @@ const TUTORIAL: Record<string, { steps: string[]; note?: string }> = {
   mail: {
     steps: [
       "Choisis un relais SMTP : Brevo (300 mails/jour gratuits) ou Resend.",
-      "Renseigne SMTP_HOST, SMTP_PORT, SMTP_USER et SMTP_PASSWORD dans le fichier .env.",
-      "Mets l'adresse expéditrice dans MAIL_FROM et le destinataire dans MAIL_TO.",
+      "Copie son serveur, son port, ton identifiant et ton mot de passe dans le formulaire ci-dessus.",
+      "Renseigne l'expéditeur et les destinataires, puis « Enregistrer » et « Tester ».",
       "Ajoute SPF, DKIM et DMARC sur ton domaine, sinon les mails partent en spam.",
-      "Redémarre le conteneur : docker compose -p gardiave up -d.",
     ],
     note: "Un serveur nu qui envoie du mail direct est presque toujours classé en spam. Le relais n'est pas optionnel.",
   },
 };
 
 export function ChannelsView() {
-  const { tokenOk, tokenField } = useTokenGate();
-  const [channels, setChannels] = useState<ChannelInfo2[]>([]);
+  const smtp = useSettings();
+  const [channels, setChannels] = useState<Channel[]>([]);
   const [error, setError] = useState("");
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [messages, setMessages] = useState<Record<string, string>>({});
@@ -97,7 +96,7 @@ export function ChannelsView() {
   const [openTutorial, setOpenTutorial] = useState<string | null>(null);
 
   const load = () =>
-    getChannels2()
+    getChannels()
       .then((d) => setChannels(d.channels))
       .catch((e: Error) => setError(e.message));
 
@@ -118,14 +117,18 @@ export function ChannelsView() {
     }
   };
 
+  const test = async (key: string) => {
+    const receipt = (await testChannel(key)).receipts[0];
+    setMessages((m) => ({ ...m, [key]: receipt?.ok ? "test envoyé, vérifie le canal" : `échec : ${receipt?.detail}` }));
+  };
+
   return (
     <div className="channels">
       <header className="page-head">
         <div>
           <h2>Canaux de notification</h2>
-          <p>Un message par famille et par vague. Un canal qui échoue ne bloque pas les autres.</p>
+          <p>Un message par techno et par vague. Un canal qui échoue est relancé au cycle suivant.</p>
         </div>
-        {tokenField}
       </header>
       {error && <p className="error">{error}</p>}
 
@@ -136,25 +139,29 @@ export function ChannelsView() {
               <span className="channel-logo">{ICONS[channel.key]}</span>
               <div>
                 <h3>{channel.label}</h3>
-                <span className={channel.linked ? "pill on" : "pill"}>
-                  {channel.linked ? `connecté${channel.source === "env" ? " (env)" : ""}` : "non connecté"}
+                <span className={channel.active ? "pill on" : "pill"}>
+                  {channel.active ? "actif" : channel.linked ? "relié mais écarté par NOTIFY_CHANNELS" : "non relié"}
+                  {channel.linked && channel.source === "env" && " · .env"}
                 </span>
               </div>
             </header>
             <p className="channel-hint">{channel.hint}</p>
+            {channel.broken && (
+              <p className="error">Lien illisible : la clé de chiffrement a changé. Colle à nouveau l'URL.</p>
+            )}
 
             {channel.kind === "webhook" && (
               <div className="channel-form">
                 <input
                   type="password"
                   placeholder="https://…"
+                  aria-label={`URL du webhook ${channel.label}`}
                   value={drafts[channel.key] ?? ""}
                   onChange={(e) => setDrafts({ ...drafts, [channel.key]: e.target.value })}
-                  disabled={!tokenOk}
-                />
+                                  />
                 <div className="channel-actions">
                   <button
-                    disabled={!tokenOk || busy === channel.key || !(drafts[channel.key] ?? "").trim()}
+                    disabled={busy === channel.key || !(drafts[channel.key] ?? "").trim()}
                     onClick={() =>
                       act(channel.key, async () => {
                         await setChannel(channel.key, drafts[channel.key].trim());
@@ -167,22 +174,15 @@ export function ChannelsView() {
                   </button>
                   <button
                     className="ghost"
-                    disabled={!tokenOk || busy === channel.key || !channel.linked}
-                    onClick={() => act(channel.key, async () => {
-                      const res = await testChannel(channel.key);
-                      const r = res.receipts[0];
-                      setMessages((m) => ({
-                        ...m,
-                        [channel.key]: r?.ok ? "test envoyé" : `test : ${r?.detail ?? "pas de réponse"}`,
-                      }));
-                    })}
+                    disabled={busy === channel.key || !channel.linked}
+                    onClick={() => act(channel.key, () => test(channel.key))}
                   >
                     Tester
                   </button>
                   {channel.linked && channel.source === "ui" && (
                     <button
                       className="ghost danger"
-                      disabled={!tokenOk || busy === channel.key}
+                      disabled={busy === channel.key}
                       onClick={() => act(channel.key, async () => {
                         await clearChannel(channel.key);
                         setMessages((m) => ({ ...m, [channel.key]: "délié" }));
@@ -196,10 +196,23 @@ export function ChannelsView() {
             )}
 
             {channel.kind === "smtp" && (
-              <p className="channel-hint">
-                Se configure par variables d'environnement : <code>SMTP_HOST</code>,{" "}
-                <code>MAIL_TO</code>, <code>MAIL_FROM</code>.
-              </p>
+              <div className="channel-form">
+                <div className="fields">
+                  <Field form={smtp} name="SMTP_HOST" label="Serveur" hint="ex. smtp-relay.brevo.com" />
+                  <Field form={smtp} name="SMTP_PORT" label="Port" type="number" />
+                  <Field form={smtp} name="SMTP_USER" label="Identifiant" />
+                  <Field form={smtp} name="SMTP_PASSWORD" label="Mot de passe" type="password"
+                    hint={smtp.get("SMTP_PASSWORD_SET") ? "déjà enregistré, vide = inchangé" : "stocké chiffré"} />
+                  <Field form={smtp} name="MAIL_FROM" label="Expéditeur" />
+                  <Field form={smtp} name="MAIL_TO" label="Destinataires" hint="séparés par des virgules" />
+                </div>
+                <div className="row-inline wrap">
+                  <button disabled={!smtp.dirty} onClick={() => smtp.save().then((ok) => { if (ok) load(); })}>Enregistrer</button>
+                  <button className="ghost" disabled={busy === "mail" || !channel.linked || smtp.dirty}
+                    onClick={() => act("mail", () => test("mail"))}>Tester</button>
+                  {smtp.error && <span className="error" role="alert">{smtp.error}</span>}
+                </div>
+              </div>
             )}
 
             {messages[channel.key] && <p className="channel-msg">{messages[channel.key]}</p>}
@@ -210,7 +223,7 @@ export function ChannelsView() {
       <section className="tutorial">
         <h3>Comment connecter chaque canal</h3>
         <p className="muted">
-          Quatre étapes en moyenne. L'URL du webhook est un secret : elle permet d'écrire
+          L'URL du webhook est un secret : elle permet d'écrire
           dans le canal, Gardiave la chiffre en base et ne la réaffiche jamais.
         </p>
         <div className="tutorial-list">
@@ -220,7 +233,7 @@ export function ChannelsView() {
             const open = openTutorial === channel.key;
             return (
               <article key={channel.key} className={open ? "tuto-item open" : "tuto-item"}>
-                <button className="tuto-head" onClick={() => setOpenTutorial(open ? null : channel.key)}>
+                <button className="tuto-head" aria-expanded={open} onClick={() => setOpenTutorial(open ? null : channel.key)}>
                   <span className="channel-logo small">{ICONS[channel.key]}</span>
                   <span className="tuto-name">{channel.label}</span>
                   <span className="tuto-count">{tuto.steps.length} étapes</span>

@@ -1,7 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
+import { convertInventory } from "./api";
+import { plural } from "./format";
+import type { Family, InventoryItem } from "./types";
+import { useFamilyPicker } from "./useFamilyPicker";
 import type { PickerState } from "./useFamilyPicker";
-import { TokenField } from "./useFamilyPicker";
-import type { Family } from "./types";
 
 /**
  * VARIANTE B — "densite totale, accordeons"
@@ -23,6 +25,7 @@ function Chip({ family, state }: { family: Family; state: PickerState }) {
     <button
       type="button"
       className={family.watched ? "chip-w checked" : "chip-w"}
+      aria-pressed={family.watched}
       onClick={() => state.toggle(family)}
       disabled={busy}
       title={`${family.count.toLocaleString("fr-FR")} technos · ${family.vendors.slice(0, 6).join(", ")}`}
@@ -34,11 +37,61 @@ function Chip({ family, state }: { family: Family; state: PickerState }) {
   );
 }
 
-export default function VariantB({ state }: { state: PickerState }) {
-  const watchedList = useMemo(
-    () => state.families.filter((f) => f.watched).sort((a, b) => b.count - a.count),
-    [state.families]
+/** Une entrée surveillée, avec sa version si on la connaît. */
+function Watched({ item, state }: { item: InventoryItem; state: PickerState }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  const isPackage = /^[a-z.]+:.+@/.test(item.techno);
+  return (
+    <span className="b-watched-item">
+      <span>{item.label}</span>
+      {!isPackage && (draft === null ? (
+        <button className="link version" onClick={() => setDraft(item.version ?? "")}
+          title="Avec la version installée, Gardiave écarte les failles qui ne la touchent pas">
+          {item.version ?? "+ version"}
+        </button>
+      ) : (
+        <form onSubmit={(e) => { e.preventDefault(); state.setVersion(item.techno, draft.trim()); setDraft(null); }}>
+          <input type="text" autoFocus value={draft} placeholder="8.3.30" aria-label={`Version de ${item.label}`}
+            onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Escape" && setDraft(null)} />
+          <button className="link">ok</button>
+        </form>
+      ))}
+      <button className="link b-watched-x" aria-label={`Retirer ${item.label}`} title="Retirer du périmètre"
+        disabled={state.busy === item.techno} onClick={() => state.remove([item.techno])}>×</button>
+    </span>
   );
+}
+
+/** Éditeurs entiers cochés par les versions d'avant : larges, et invisibles dans la grille. */
+function Legacy({ items, state }: { items: InventoryItem[]; state: PickerState }) {
+  const [result, setResult] = useState("");
+  const convert = () => state.run("convert", async () => {
+    const res = await convertInventory();
+    setResult(res.families.length
+      ? `${plural(res.replaced, "éditeur")} remplacé${res.replaced > 1 ? "s" : ""} par : ${res.families.join(", ")}.`
+      : "Aucune famille reconnue, rien n'a changé.");
+  });
+  return (
+    <div className="b-legacy">
+      <h3>Éditeurs entiers</h3>
+      <p className="muted">
+        Surveillés pour tous leurs produits. S'ils viennent d'une ancienne version de Gardiave, tu peux les
+        remplacer par les familles que tu avais cochées, plus précises.
+      </p>
+      <div className="b-watched-list">{items.map((i) => <Watched key={i.techno} item={i} state={state} />)}</div>
+      <div className="row-inline">
+        <button disabled={state.busy !== null} onClick={convert}>Convertir en familles</button>
+        {result && <span className="ok">{result}</span>}
+      </div>
+    </div>
+  );
+}
+
+export default function VariantB({ onChange }: { onChange: () => void }) {
+  const state = useFamilyPicker(onChange);
+  const packages = state.items.filter((i) => /^[a-z.]+:.+@/.test(i.techno));
+  const legacy = state.items.filter((i) => !i.techno.includes(":"));
+  const chosen = state.items.filter((i) => !packages.includes(i) && !legacy.includes(i));
 
   const grouped = useMemo(() => {
     const map: Record<string, Family[]> = {};
@@ -57,47 +110,41 @@ export default function VariantB({ state }: { state: PickerState }) {
         <div className="b-title">
           <h2>Ce que je surveille</h2>
           <p className="b-summary">
-            <strong>{state.watchedCount}</strong> famille{state.watchedCount > 1 ? "s" : ""} sur{" "}
-            {state.families.length.toLocaleString("fr-FR")}
-            {state.watchedCount > 0 && (
-              <>
-                {" · "}
-                {watchedList.reduce((n, f) => n + f.count, 0).toLocaleString("fr-FR")} technos couvertes
-              </>
-            )}
+            <strong>{state.items.length}</strong> entrée{state.items.length > 1 ? "s" : ""}, sur{" "}
+            {state.families.length.toLocaleString("fr-FR")} familles {state.query ? "trouvées" : "connues"}
           </p>
         </div>
         <div className="b-controls">
           <input
             type="search"
             placeholder="Chercher une famille ou un éditeur"
+            aria-label="Chercher"
             value={state.query}
             onChange={(e) => state.setQuery(e.target.value)}
           />
-          <TokenField state={state} />
         </div>
       </header>
 
       {state.error && <p className="error">{state.error}</p>}
       {state.loading && <p className="muted">Chargement…</p>}
 
-      {watchedList.length > 0 && (
+      {!state.loading && state.families.length === 0 && !state.query && (
+        <p className="banner warn">
+          Le catalogue est vide. Lance <code>python -m app.cli setup</code> dans le conteneur, puis recharge la page.
+        </p>
+      )}
+
+      {state.items.length > 0 && (
         <section className="b-watched">
-          <h3>Déjà dans le périmètre</h3>
-          <div className="b-watched-list">
-            {watchedList.map((family) => (
-              <button
-                key={family.key}
-                className="b-watched-item"
-                onClick={() => state.toggle(family)}
-                title="Retirer du périmètre"
-              >
-                <span className="b-watched-x">×</span>
-                {family.label}
-                <em>{family.count}</em>
-              </button>
-            ))}
-          </div>
+          <h3>Dans le périmètre</h3>
+          <div className="b-watched-list">{chosen.map((i) => <Watched key={i.techno} item={i} state={state} />)}</div>
+          {packages.length > 0 && (
+            <details>
+              <summary>{plural(packages.length, "dépendance")} suivie{packages.length > 1 ? "s" : ""} par version</summary>
+              <div className="b-watched-list">{packages.map((i) => <Watched key={i.techno} item={i} state={state} />)}</div>
+            </details>
+          )}
+          {legacy.length > 0 && <Legacy items={legacy} state={state} />}
         </section>
       )}
 
@@ -108,7 +155,7 @@ export default function VariantB({ state }: { state: PickerState }) {
           const watched = items.filter((f) => f.watched).length;
           const full = items.length > 0 && watched === items.length;
           return (
-            <details key={cat.key} className="b-section" open={watched > 0}>
+            <details key={cat.key} className="b-section" open={watched > 0 || state.query !== ""}>
               <summary className={full ? "full" : undefined}>
                 <span className="b-letter">{LETTER[cat.key] ?? "·"}</span>
                 <span className="b-cat">{cat.label}</span>

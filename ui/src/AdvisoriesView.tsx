@@ -1,18 +1,10 @@
 import { useEffect, useState } from "react";
 import { getAdvisories, refreshAdvisories } from "./api";
 import type { Advisory } from "./api";
-import { useTokenGate } from "./useTokenGate";
-
-/** Les flux melangent RFC 822 (`Wed, 28 Oct 2026`) et ISO : on normalise. */
-function formatDate(raw: string | null): string {
-  if (!raw) return "—";
-  const parsed = new Date(raw);
-  if (Number.isNaN(parsed.getTime())) return raw.slice(0, 16);
-  return parsed.toLocaleDateString("fr-FR", { day: "2-digit", month: "short", year: "numeric" });
-}
+import { formatDate } from "./format";
 
 export function AdvisoriesView() {
-  const { tokenOk, tokenField } = useTokenGate();
+  const [mine, setMine] = useState(false);
   const [items, setItems] = useState<Advisory[]>([]);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
@@ -47,13 +39,12 @@ export function AdvisoriesView() {
         <div>
           <h2>Avis éditeurs</h2>
           <p>
-            Les bulletins publiés avant l'attribution d'un CVE. C'est ce flux qui attrape les
-            failles comme la TeamViewer du 7 décembre, absente du NVD.
+            CERT-FR, distributions et projets, relus à chaque cycle. Ceux qui citent une techno de ton
+            périmètre sont signalés, mais n'envoient pas de message.
           </p>
         </div>
         <div className="page-actions">
-          {tokenField}
-          <button onClick={refresh} disabled={!tokenOk}>Rafraîchir les flux</button>
+          <button onClick={refresh}>Rafraîchir les flux</button>
         </div>
       </header>
 
@@ -67,11 +58,24 @@ export function AdvisoriesView() {
         </p>
       )}
 
+      {items.length > 0 && (
+        <div className="filters">
+          <div className="seg" role="group" aria-label="Filtre">
+            <button aria-pressed={!mine} onClick={() => setMine(false)}>Tous</button>
+            <button aria-pressed={mine} onClick={() => setMine(true)}>
+              Dans mon périmètre ({items.filter((i) => i.technos.length > 0).length})
+            </button>
+          </div>
+        </div>
+      )}
       <ul className="advisory-list">
-        {items.map((item) => (
+        {items.filter((i) => !mine || i.technos.length > 0).map((item) => (
           <li key={item.id}>
             <span className="advisory-source">{item.source}</span>
-            <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a>
+            <span>
+              {item.url ? <a href={item.url} target="_blank" rel="noreferrer">{item.title}</a> : item.title}{" "}
+              {item.technos.map((t) => <span key={t} className="tag good">{t}</span>)}
+            </span>
             <span className="mono muted">{formatDate(item.published)}</span>
           </li>
         ))}

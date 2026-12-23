@@ -1,47 +1,42 @@
-import { useEffect, useState } from "react";
-import { getFamilies, getInventory, getToken, setToken, toggleFamily } from "./api";
-import type { Family } from "./types";
+import { useCallback, useEffect, useState } from "react";
+import { getFamilies, getInventory, removeEntries, setEntryVersion, toggleFamily } from "./api";
+import type { Family, FamilyPage, InventoryItem } from "./types";
 
-/**
- * Selection des familles a surveiller. Logique partagee par les deux
- * variantes d'interface (A et B) : seule la presentation change.
- */
-export function useFamilyPicker() {
+/** Sélection de ce qui est surveillé : la grille de familles et l'inventaire réel. */
+export function useFamilyPicker(onChange: () => void) {
   const [families, setFamilies] = useState<Family[]>([]);
-  const [categories, setCategories] = useState<{ key: string; label: string; description: string; count: number }[]>([]);
+  const [categories, setCategories] = useState<FamilyPage["categories"]>([]);
+  const [items, setItems] = useState<InventoryItem[]>([]);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
-  const [token, setTokenInput] = useState(getToken());
   const [busy, setBusy] = useState<string | null>(null);
 
-  const load = () => {
-    setLoading(true);
-    getFamilies(query)
-      .then((page) => {
-        setFamilies(page.families);
-        setCategories(page.categories);
-        setError("");
-      })
-      .catch((e: Error) => setError(e.message))
-      .finally(() => setLoading(false));
-  };
+  const load = useCallback(async (q: string) => {
+    try {
+      const [page, inventory] = await Promise.all([getFamilies(q), getInventory()]);
+      setFamilies(page.families);
+      setCategories(page.categories);
+      setItems(inventory.items);
+      setError("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
-    const handle = setTimeout(load, 200);
+    const handle = setTimeout(() => load(query), 200);
     return () => clearTimeout(handle);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query]);
+  }, [query, load]);
 
-  const toggle = async (family: Family) => {
-    setBusy(family.key);
-    setError("");
+  const run = async (key: string, action: () => Promise<unknown>) => {
+    setBusy(key);
     try {
-      setToken(token);
-      const res = await toggleFamily(family.key, !family.watched);
-      setFamilies((prev) =>
-        prev.map((f) => (f.key === family.key ? { ...f, watched: res.watched } : f))
-      );
+      await action();
+      await load(query);
+      onChange();
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -49,35 +44,12 @@ export function useFamilyPicker() {
     }
   };
 
-  // Le compteur vient de l'inventaire reel, pas de la page courante : la grille
-  // est paginee, donc sommer les familles chargees donne un chiffre faux.
-  const [watchedCount, setWatchedCount] = useState(0);
-  useEffect(() => {
-    getInventory()
-      .then((inv) => setWatchedCount(inv.technos.length))
-      .catch(() => setWatchedCount(0));
-  }, []);
-
   return {
-    families, categories, query, setQuery, loading, error,
-    token, setTokenInput, busy, toggle, watchedCount, reload: load,
+    families, categories, items, query, setQuery, loading, error, busy, run,
+    toggle: (family: Family) => run(family.key, () => toggleFamily(family.key, !family.watched)),
+    remove: (entries: string[]) => run(entries[0], () => removeEntries(entries)),
+    setVersion: (entry: string, version: string) => run(entry, () => setEntryVersion(entry, version)),
   };
 }
 
 export type PickerState = ReturnType<typeof useFamilyPicker>;
-
-/** Champ mot de passe partage : l'ecriture est protegee cote serveur. */
-export function TokenField({ state }: { state: PickerState }) {
-  return (
-    <label className="token-field">
-      <span>Mot de passe administrateur</span>
-      <input
-        type="password"
-        value={state.token}
-        placeholder="requis pour cocher"
-        onChange={(e) => state.setTokenInput(e.target.value)}
-        autoComplete="current-password"
-      />
-    </label>
-  );
-}

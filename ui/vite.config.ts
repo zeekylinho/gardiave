@@ -1,7 +1,7 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-// FastAPI sert ui/dist sur / : base relative, et proxy /api vers le backend en dev.
+// FastAPI sert ui/dist sur / ; en dev, Vite relaie l'API vers le backend.
 export default defineConfig({
   // base absolue : une URL profonde comme /cve/CVE-xxxx doit charger /assets/…
   base: "/",
@@ -9,14 +9,11 @@ export default defineConfig({
   build: { outDir: "dist", emptyOutDir: true },
   server: {
     port: 5173,
-    proxy: {
-      "/technos": "http://127.0.0.1:8080",
-      "/alerts": "http://127.0.0.1:8080",
-      "/runs": "http://127.0.0.1:8080",
-      "/inventory": "http://127.0.0.1:8080",
-      "/notify": "http://127.0.0.1:8080",
-      "/health": "http://127.0.0.1:8080",
-      "/cve": "http://127.0.0.1:8080",
-    },
+    // Toutes les routes de l'API. `/cve/...` n'y est pas : c'est une page.
+    proxy: Object.fromEntries(
+      ["/advisories", "/alerts", "/api", "/categories", "/channels", "/cycle", "/export", "/families",
+        "/health", "/inventory", "/login", "/logout", "/me", "/notify", "/overview", "/runs",
+        "/settings", "/technos", "/tracking", "/users"].map((path) => [path, "http://127.0.0.1:8080"])
+    ),
   },
 });
