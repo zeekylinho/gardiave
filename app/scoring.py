@@ -34,8 +34,16 @@ def _get(cve, key, default=None):
     return default if value is None else value
 
 
-def score(cve, now=None):
-    """cve : dict ou sqlite3.Row avec kev, epss, cvss, published, has_versions, vendor_cna."""
+def score(cve, now=None, limits=None):
+    """cve : dict ou sqlite3.Row avec kev, epss, cvss, published, has_versions, vendor_cna.
+
+    `limits` remplace les seuils de la configuration (`EPSS_P0`...) le temps d'un
+    calcul : c'est ce qui permet l'apercu avant d'enregistrer un reglage.
+    """
+    limits = limits or {}
+    epss_p0, epss_p1 = limits.get("EPSS_P0", config.EPSS_P0), limits.get("EPSS_P1", config.EPSS_P1)
+    cvss_p0, cvss_p1 = limits.get("CVSS_P0", config.CVSS_P0), limits.get("CVSS_P1", config.CVSS_P1)
+
     def get(key, default=None):
         try:
             value = cve[key]
@@ -51,9 +59,9 @@ def score(cve, now=None):
 
     if kev:
         reasons.append("KEV (exploitation active connue)")
-    if epss is not None and float(epss) >= config.EPSS_P0:
-        reasons.append("EPSS %.3f >= %.2f" % (float(epss), config.EPSS_P0))
-    if cvss is not None and float(cvss) >= config.CVSS_P0 and is_mature(cve, now):
+    if epss is not None and float(epss) >= epss_p0:
+        reasons.append("EPSS %.3f >= %.2f" % (float(epss), epss_p0))
+    if cvss is not None and float(cvss) >= cvss_p0 and is_mature(cve, now):
         reasons.append("CVSS %.1f et CVE mure (>= %dh, versions documentees)"
                        % (float(cvss), int(config.CVE_MATURE_HOURS)))
     if vendor_cna and cvss is not None and float(cvss) >= 9.5 and bool(get("has_versions", 0)):
@@ -62,10 +70,10 @@ def score(cve, now=None):
     if reasons:
         return P0, reasons
 
-    if cvss is not None and float(cvss) >= config.CVSS_P1:
-        reasons.append("CVSS %.1f >= %.1f" % (float(cvss), config.CVSS_P1))
-    if epss is not None and float(epss) >= config.EPSS_P1:
-        reasons.append("EPSS %.3f >= %.2f" % (float(epss), config.EPSS_P1))
+    if cvss is not None and float(cvss) >= cvss_p1:
+        reasons.append("CVSS %.1f >= %.1f" % (float(cvss), cvss_p1))
+    if epss is not None and float(epss) >= epss_p1:
+        reasons.append("EPSS %.3f >= %.2f" % (float(epss), epss_p1))
     if reasons:
         return P1, reasons
 

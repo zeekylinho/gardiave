@@ -10,13 +10,13 @@ import smtplib
 from email.message import EmailMessage
 
 from .. import config
-from . import AlertGroup, Notifier, Receipt
+from . import AlertGroup, Notifier, Receipt, cve_url
 
 log = logging.getLogger(__name__)
 
 
 def render_text(groups: list[AlertGroup]) -> str:
-    lines = ["Gardiave — veille de failles", ""]
+    lines = ["Gardiave, veille de failles", ""]
     for group in groups:
         lines.append("%s %s" % (group.priority, group.headline))
         fixes = group.fixes()
@@ -24,9 +24,11 @@ def render_text(groups: list[AlertGroup]) -> str:
             lines.append("  correctif : %s" % ", ".join(fixes))
         for cve in group.cves:
             cvss = "%.1f" % cve["cvss"] if cve.get("cvss") is not None else "n/a"
-            lines.append("  - %s  CVSS %s  %s" % (cve["id"], cvss, (cve.get("title") or "")[:90]))
+            lines.append("  - %s  CVSS %s  %s%s" % (cve["id"], cvss, "[aggravée] " if cve.get("escalated") else "",
+                                                    (cve.get("title") or "")[:90]))
+            lines.append("    %s" % cve_url(cve["id"]))
         lines.append("")
-    lines.append("Detail complet : %s" % config.PUBLIC_BASE_URL)
+    lines.append("Traiter les alertes : %s/alertes" % config.PUBLIC_BASE_URL.rstrip("/"))
     return "\n".join(lines)
 
 

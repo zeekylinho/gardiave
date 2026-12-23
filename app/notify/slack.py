@@ -5,36 +5,37 @@ Webhook > choisir le canal > copier l'URL (`https://hooks.slack.com/services/...
 """
 from __future__ import annotations
 
-import logging
-import time
-
-import httpx
-
 from .. import config
-from . import AlertGroup, Notifier, Receipt
+from . import AlertGroup, Notifier, Receipt, cve_url, post_json, send_in_chunks
 
-log = logging.getLogger(__name__)
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 def blocks_for(groups: list[AlertGroup]) -> list[dict]:
-    """Block Kit : un en-tête, puis un bloc par techno (limite Slack : 50 blocs)."""
+    """Block Kit : un en-tête, puis trois blocs par techno (limite Slack : 50 blocs)."""
     blocks: list[dict] = [
         {"type": "header",
          "text": {"type": "plain_text",
-                  "text": "Gardiave — %d groupe(s), %d CVE"
+                  "text": "Gardiave : %d groupe(s), %d CVE"
                           % (len(groups), sum(g.count for g in groups))}}
     ]
     emoji = {"P0": ":rotating_light:", "P1": ":warning:", "P2": ":information_source:"}
-    for group in groups[:45]:
-        text = "%s *%s* — %d CVE" % (emoji.get(group.priority, ""), group.headline, group.count)
+    for group in groups:
+        text = "%s *%s*" % (emoji.get(group.priority, ""), _escape(group.headline))
         fixes = group.fixes()
         if fixes:
-            text += "\nCorrectif : `%s`" % "`, `".join(fixes)
+            text += "\nCorrectif : `%s`" % "`, `".join(_escape(f) for f in fixes[:5])
         blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
         lines = "\n".join(
-            "• `%s` — %s%s" % (cve["id"], cve.get("title") or "",
-                               " (CVSS %.1f)" % cve["cvss"] if cve.get("cvss") is not None else "")
+            "• <%s|%s> %s%s%s" % (cve_url(cve["id"]), cve["id"],
+                                  "*aggravée* " if cve.get("escalated") else "",
+                                  _escape((cve.get("title") or "")[:90]),
+                                  " (CVSS %.1f)" % cve["cvss"] if cve.get("cvss") is not None else "")
             for cve in group.cves[:10])
+        if group.count > 10:
+            lines += "\n%d de plus dans Gardiave" % (group.count - 10)
         if lines:
             blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": lines}})
         blocks.append({"type": "divider"})
@@ -51,17 +52,7 @@ class SlackNotifier(Notifier):
         return bool(self.webhook_url)
 
     def send(self, groups: list[AlertGroup]) -> Receipt:
-        payload = {"text": "Gardiave : %d groupe(s)" % len(groups), "blocks": blocks_for(groups)}
-        last = None
-        for attempt in range(3):
-            try:
-                resp = httpx.post(self.webhook_url, json=payload, timeout=20)
-                if resp.status_code == 200:
-                    return Receipt(self.name, True, "livré", resp.status_code)
-                last = "HTTP %s" % resp.status_code
-                if 400 <= resp.status_code < 500 and resp.status_code != 429:
-                    return Receipt(self.name, False, last, resp.status_code)
-            except Exception as exc:  # noqa: BLE001
-                last = repr(exc)
-            time.sleep(1.5 * (attempt + 1))
-        return Receipt(self.name, False, last or "echec", None)
+        return send_in_chunks(
+            self.name, groups,
+            lambda part: {"text": "Gardiave : %d groupe(s)" % len(part), "blocks": blocks_for(part)},
+            lambda payload: post_json(self.webhook_url, payload), max_groups=16, max_bytes=100_000)

@@ -9,8 +9,6 @@ CPE : un avis porte l'ecosysteme et la plage de versions.
 """
 from __future__ import annotations
 
-import gzip
-import json
 import logging
 from pathlib import Path
 
@@ -34,35 +32,90 @@ def fetch_recent(dest: Path | None = None) -> Path:
 
 
 def ingest_recent(con, path: Path | None = None) -> int:
-    """Charge le feed recent dans la base (upsert idempotent)."""
-    path = path or (config.RAW_DIR / "nvdcve-recent.json.gz")
-    opener = gzip.open if str(path).endswith(".gz") else open
-    with opener(path, "rt", encoding="utf-8") as handle:
-        payload = json.load(handle)
-    count = 0
-    for wrapper in payload.get("vulnerabilities", []):
-        cve_obj = wrapper.get("cve", {})
-        cve_id = cve_obj.get("id")
-        if not cve_id or cve_obj.get("vulnStatus") == "Rejected":
-            continue
-        score, version, severity = ingest._pick_cvss(cve_obj.get("metrics"))
-        descriptions = {d.get("lang"): d.get("value")
-                        for d in cve_obj.get("descriptions", []) or []}
-        db.upsert_cve(con, {
-            "id": cve_id, "title": None, "description": descriptions.get("en"),
-            "published": cve_obj.get("published"),
-            "last_modified": cve_obj.get("lastModified"),
-            "cvss": score, "cvss_version": version, "severity": severity,
-            "epss": None, "epss_date": None, "kev": 0, "kev_date": None,
-            "kev_ransomware": None, "vendor_cna": 0,
-            "has_versions": 1 if ingest._has_versions_nvd(cve_obj) else 0,
-            "affected_json": None, "enriched": 0,
-        })
-        products = ingest._nvd_products(cve_obj) + ingest._nvd_affected_products(cve_obj)
-        db.add_products(con, cve_id, products, "nvd")
-        count += 1
-    con.commit()
+    """Charge le feed recent dans la base (meme chemin que le feed annuel)."""
+    return ingest.ingest_nvd(con, path or (config.RAW_DIR / "nvdcve-recent.json.gz"))
+
+
+def _download(url: str, name: str) -> Path:
+    """Telecharge dans un fichier temporaire puis renomme : jamais de fichier tronque."""
+    dest = config.RAW_DIR / name
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    body = util.http_get(url, timeout=300).content
+    partial = dest.with_suffix(dest.suffix + ".part")
+    partial.write_bytes(body)
+    partial.replace(dest)
+    return dest
+
+
+def _refresh_nvd(con) -> int:
+    count = ingest_recent(con, fetch_recent())
+    ingest.extend_catalog(con)
     return count
+
+
+def _refresh_kev(con) -> int:
+    return ingest.ingest_kev(con, _download(config.KEV_URL, "kev.json"))
+
+
+def _refresh_epss(con) -> int:
+    return ingest.ingest_epss_bulk(con, _download(config.EPSS_BULK_URL, "epss_scores-current.csv.gz"))
+
+
+def _refresh_advisories(con) -> int:
+    from . import advisories
+    totals = advisories.refresh_all(con)
+    if not any(totals.values()):
+        raise RuntimeError("aucun flux editeur n'a repondu")
+    return sum(totals.values())
+
+
+# (cle, libelle, collecte, intervalle minimal en minutes, age maximal en heures).
+# L'intervalle evite de marteler les sources quand le cycle tourne toutes les
+# minutes ; au-dela de l'age maximal, la donnee est annoncee comme perimee.
+SOURCES = [
+    ("nvd", "NVD", _refresh_nvd, 15, 26),
+    ("kev", "CISA KEV", _refresh_kev, 60, 26),
+    ("epss", "EPSS", _refresh_epss, 720, 50),
+    ("advisories", "Avis éditeurs", _refresh_advisories, 60, 50),
+]
+
+
+def refresh_sources(con) -> dict:
+    """Rafraichit chaque source due. Une panne n'arrete pas les autres et se note."""
+    out = {}
+    states = {row["name"]: row["last_ok"] for row in con.execute("SELECT name, last_ok FROM sources")}
+    for name, _label, refresh, every, _max_age in SOURCES:
+        age = util.age_hours(states.get(name))
+        if age is not None and age * 60 < every:
+            continue
+        try:
+            items = refresh(con)
+            db.set_source(con, name, items=items)
+            out[name] = {"ok": True, "items": items}
+        except Exception as exc:  # noqa: BLE001
+            con.rollback()
+            log.warning("source %s en echec : %r", name, exc)
+            db.set_source(con, name, error=str(exc)[:300])
+            out[name] = {"ok": False, "error": str(exc)[:300]}
+    return out
+
+
+def source_states(con) -> list[dict]:
+    """Etat affichable de chaque source : ok, perimee, en panne ou jamais chargee."""
+    rows = {row["name"]: dict(row) for row in con.execute("SELECT * FROM sources")}
+    out = []
+    for name, label, _refresh, _every, max_age in SOURCES:
+        row = rows.get(name) or {}
+        age = util.age_hours(row.get("last_ok"))
+        if age is None:
+            state = "error" if row.get("error") else "never"
+        elif age > max_age:
+            state = "stale"
+        else:
+            state = "error" if row.get("error") else "ok"
+        out.append({"name": name, "label": label, "state": state, "last_ok": row.get("last_ok"),
+                    "items": row.get("items"), "error": row.get("error")})
+    return out
 
 
 def fetch_github_advisories(since: str | None = None, ecosystem: str | None = None) -> list[dict]:

@@ -5,7 +5,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 
-from . import channels, config, db, prewarm, scheduler
+from . import channels, config, db, prewarm, scheduler, settings
 from .api import app
 
 
@@ -16,6 +16,7 @@ async def lifespan(_app):
     # Les webhooks configures depuis l'UI vivent en base : on les injecte dans
     # la config du process avant que le gateway ne les lise.
     channels.apply_to_config(con)
+    settings.apply(con)
     con.close()
     # Le catalogue ne change qu'a l'ingestion : on calcule les familles une
     # fois au demarrage plutot qu'a la premiere requete de l'utilisateur.

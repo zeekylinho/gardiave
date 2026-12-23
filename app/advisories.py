@@ -13,10 +13,11 @@ from __future__ import annotations
 import logging
 import re
 import xml.etree.ElementTree as ET
+from email.utils import parsedate_to_datetime
 
 import httpx
 
-from . import config, db, util
+from . import config, families, util
 
 log = logging.getLogger(__name__)
 
@@ -61,6 +62,9 @@ def _text(node, tag):
 
 def parse_feed(xml_text: str, match: tuple[str, ...] = ()) -> list[dict]:
     """Parse un flux RSS ou Atom et retourne les entrees interessantes."""
+    if "<!ENTITY" in xml_text:
+        log.warning("flux refuse : declarations d'entites XML")
+        return []
     try:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
@@ -89,11 +93,23 @@ def parse_feed(xml_text: str, match: tuple[str, ...] = ()) -> list[dict]:
         if match and not any(k in blob for k in match):
             continue
         cve_ids = CVE_RE.findall("%s %s" % (title, summary))
+        if not link.startswith(("https://", "http://")):
+            link = ""  # un lien `javascript:` venu d'un flux ne doit jamais etre cliquable
         entries.append({
-            "title": title, "url": link, "published": published,
+            "title": title, "url": link, "published": _iso_date(published),
             "summary": summary, "cves": [c.upper() for c in cve_ids],
         })
     return entries
+
+
+def _iso_date(raw: str) -> str | None:
+    """RFC 822 (`Wed, 28 Oct 2026 10:00:00 +0000`) ou ISO -> ISO, pour pouvoir trier."""
+    if not raw:
+        return None
+    try:
+        return util.iso(parsedate_to_datetime(raw))
+    except (TypeError, ValueError):
+        return util.iso(util.parse_dt(raw))
 
 
 def fetch_feed(url: str, match: tuple[str, ...] = ()) -> list[dict]:
@@ -117,6 +133,7 @@ def store(con, source: str, entries: list[dict]) -> int:
             "INSERT INTO advisories (id, source, vendor, title, url, published, severity, "
             "summary, fetched_at) VALUES (?,?,?,?,?,?,?,?,?) "
             "ON CONFLICT(id) DO UPDATE SET title=excluded.title, summary=excluded.summary, "
+            "published=COALESCE(excluded.published, published), "
             "fetched_at=excluded.fetched_at",
             (key, source, source, entry["title"], entry["url"], entry["published"],
              None, entry["summary"], now))
@@ -139,3 +156,19 @@ def recent(con, limit: int = 50) -> list[dict]:
         "SELECT * FROM advisories ORDER BY COALESCE(published,'') DESC, id LIMIT ?",
         (limit,)).fetchall()
     return [dict(row) for row in rows]
+
+
+def in_scope(items: list[dict], technos: list[dict]) -> list[dict]:
+    """Ajoute a chaque avis les technos surveillees que son titre cite."""
+    by_family = {t["family"]: t["label"] for t in technos if t.get("family")}
+    names = {t["label"]: (t.get("vendor_n") if t.get("product_n") == "*" else t.get("product_n"))
+             for t in technos if not t.get("family")}
+    for item in items:
+        title = "_%s_" % util.normalize(item["title"])
+        found = [by_family[key] for key in families.families_in_text(item["title"] or "") if key in by_family]
+        found += [label for label, name in names.items() if name and "_%s_" % name in title]
+        # Famille d'un editeur sans regle dediee : `vendor:vmware` -> « VMware ESXi ».
+        found += [label for key, label in by_family.items()
+                  if key.startswith("vendor:") and "_%s_" % key[len("vendor:"):] in title]
+        item["technos"] = sorted(set(found))
+    return items

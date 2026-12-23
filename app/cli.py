@@ -1,4 +1,4 @@
-"""CLI : init, fetch, ingest, catalog, dry-run, once, serve.
+"""CLI : setup, init, fetch, ingest, catalog, dry-run, once, serve.
 
 Exemples :
   python -m app.cli fetch --year 2026
@@ -59,17 +59,17 @@ def cmd_ingest(args):
     epss = _raw("epss_scores-current.csv.gz")
     if args.kev if args.kev is not None else True:
         if kev.exists():
-            ingest.ingest_kev(con, kev)
+            db.set_source(con, "kev", items=ingest.ingest_kev(con, kev))
         else:
             print("KEV absent : lance d abord `fetch`", file=sys.stderr)
     if args.nvd if args.nvd is not None else True:
         if nvd.exists():
-            ingest.ingest_nvd(con, nvd, year=args.year)
+            db.set_source(con, "nvd", items=ingest.ingest_nvd(con, nvd, year=args.year))
         else:
             print("NVD absent : lance d abord `fetch`", file=sys.stderr)
     if args.epss if args.epss is not None else True:
         if epss.exists():
-            ingest.ingest_epss_bulk(con, epss)
+            db.set_source(con, "epss", items=ingest.ingest_epss_bulk(con, epss))
         else:
             print("EPSS bulk absent : enrichissement via API uniquement", file=sys.stderr)
     con.close()
@@ -80,6 +80,13 @@ def cmd_catalog(_args):
     db.init_db(con)
     ingest.build_catalog(con)
     con.close()
+
+
+def cmd_setup(args):
+    """Installation complete : les quatre etapes dans l'ordre."""
+    args.kev = args.nvd = args.epss = None
+    for step in (cmd_init, cmd_fetch, cmd_ingest, cmd_catalog):
+        step(args)
 
 
 def _print_alerts(alerts, show_p2=False, limit=None):
@@ -132,6 +139,10 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", required=True)
 
     sub.add_parser("init", help="cree la base SQLite").set_defaults(func=cmd_init)
+
+    setup = sub.add_parser("setup", help="installation : init, fetch, ingest et catalog a la suite")
+    setup.add_argument("--year", default=str(datetime.now(timezone.utc).year))
+    setup.set_defaults(func=cmd_setup)
 
     fetch = sub.add_parser("fetch", help="telecharge KEV, NVD et EPSS")
     fetch.add_argument("--year", default=str(datetime.now(timezone.utc).year))

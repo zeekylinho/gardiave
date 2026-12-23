@@ -37,7 +37,7 @@ def epss_map():
 @pytest.fixture()
 def loaded(con, epss_map):
     """Charge les 5 CVE reelles (CVE v5) + KEV dans une base temporaire."""
-    kev = json.loads((Path(ROOT) / "data" / "raw" / "kev.json").read_text())
+    kev = json.loads((FIXTURES / "kev_sample.json").read_text())
     kev_ids = {entry["cveID"]: entry for entry in kev["vulnerabilities"]}
     for name in CVE_FIXTURES:
         payload = json.loads((FIXTURES / name).read_text())

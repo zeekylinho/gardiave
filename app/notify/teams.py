@@ -5,15 +5,8 @@ poste un Adaptive Card au webhook Workflows, pas un MessageCard.
 """
 from __future__ import annotations
 
-import logging
-import time
-
-import httpx
-
 from .. import config
-from . import AlertGroup, Notifier, Receipt
-
-log = logging.getLogger(__name__)
+from . import AlertGroup, Notifier, Receipt, cve_url, post_json, send_in_chunks
 
 PRIORITY_COLOR = {"P0": "attention", "P1": "warning", "P2": "default"}
 
@@ -26,14 +19,15 @@ def card_for(groups: list[AlertGroup]) -> dict:
         for cve in group.cves[:10]:
             cvss = "%.1f" % cve["cvss"] if cve.get("cvss") is not None else "n/a"
             epss = "%.3f" % cve["epss"] if cve.get("epss") is not None else "n/a"
-            facts.append({"title": cve["id"], "value": "CVSS %s · EPSS %s · %s"
-                          % (cvss, epss, (cve.get("title") or "")[:80])})
+            facts.append({"title": cve["id"], "value": "%sCVSS %s · EPSS %s · %s · [ouvrir](%s)"
+                          % ("**aggravée** · " if cve.get("escalated") else "", cvss, epss,
+                             (cve.get("title") or "")[:80], cve_url(cve["id"]))})
         if group.count > 10:
             facts.append({"title": "…", "value": "%d de plus dans l'interface" % (group.count - 10)})
         header = group.headline
         fixes = group.fixes()
         if fixes:
-            header += " — correctif %s" % ", ".join(fixes)
+            header += ", correctif %s" % ", ".join(fixes[:5])
         blocks.append({
             "type": "Container",
             "style": PRIORITY_COLOR.get(group.priority, "default"),
@@ -49,9 +43,11 @@ def card_for(groups: list[AlertGroup]) -> dict:
         "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
         "version": "1.4",
         "body": [
-            {"type": "TextBlock", "text": "Gardiave — %d groupe(s), %d CVE" % (len(groups), total),
+            {"type": "TextBlock", "text": "Gardiave : %d groupe(s), %d CVE" % (len(groups), total),
              "size": "Large", "weight": "Bolder", "wrap": True},
         ] + blocks,
+        "actions": [{"type": "Action.OpenUrl", "title": "Traiter dans Gardiave",
+                     "url": config.PUBLIC_BASE_URL.rstrip("/") + "/alertes"}],
     }
 
 
@@ -65,21 +61,10 @@ class TeamsNotifier(Notifier):
         return bool(self.webhook_url)
 
     def send(self, groups: list[AlertGroup]) -> Receipt:
-        payload = {"type": "message",
-                   "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
-                                    "contentUrl": None,
-                                    "content": card_for(groups)}]}
-        last = None
-        for attempt in range(3):
-            try:
-                resp = httpx.post(self.webhook_url, json=payload, timeout=20)
-                if resp.status_code in (200, 201, 202):
-                    return Receipt(self.name, True, "livré", resp.status_code)
-                last = "HTTP %s" % resp.status_code
-                # 429 et 5xx meritent un retry, 4xx non.
-                if 400 <= resp.status_code < 500 and resp.status_code != 429:
-                    return Receipt(self.name, False, last, resp.status_code)
-            except Exception as exc:  # noqa: BLE001
-                last = repr(exc)
-            time.sleep(1.5 * (attempt + 1))
-        return Receipt(self.name, False, last or "echec", None)
+        # Teams refuse un message au-delà de 28 Ko : on découpe avant.
+        return send_in_chunks(
+            self.name, groups,
+            lambda part: {"type": "message",
+                          "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive",
+                                           "contentUrl": None, "content": card_for(part)}]},
+            lambda payload: post_json(self.webhook_url, payload), max_groups=20, max_bytes=24_000)

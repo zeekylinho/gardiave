@@ -65,13 +65,19 @@ SCHEDULE_DAYS = os.environ.get("SCHEDULE_DAYS", "mon-fri")
 SCHEDULE_TZ = os.environ.get("SCHEDULE_TZ", "Europe/Paris")
 # Frequence par defaut si rien n'est configure en base depuis l'UI.
 SCHEDULE_KEY = os.environ.get("SCHEDULE_KEY", "1h")
+# La collecte tourne en continu. La plage ci-dessus ne retient que les messages P1 ;
+# une P0 part tout de suite, sauf si ce reglage vaut 0.
+PUSH_P0_ANYTIME = os.environ.get("PUSH_P0_ANYTIME", "1") in ("1", "true", "True")
 NVD_SLEEP_WITHOUT_KEY = float(os.environ.get("NVD_SLEEP_WITHOUT_KEY", "6.5"))
 
 USER_AGENT = "gardiave/0.1 (+https://github.com/zeekFPS/gardiave)"
 
-# Notification (gateway). NOTIFY_CHANNELS : liste separee par des virgules.
-# Canaux implementes : teams, slack, discord, mail, dryrun.
-NOTIFY_CHANNELS = os.environ.get("NOTIFY_CHANNELS", "dryrun")
+# Notification (gateway). Vide (ou `dryrun`) : tous les canaux configures sont actifs.
+# Une liste (`teams,mail`) restreint les canaux venus du .env ; un canal lie dans
+# l'interface est toujours actif. Pour ne rien envoyer du tout : DRY_RUN=1.
+NOTIFY_CHANNELS = os.environ.get("NOTIFY_CHANNELS", "")
+# Canaux lies depuis l'interface, remplis par channels.apply_to_config.
+UI_CHANNELS: set[str] = set()
 PUBLIC_BASE_URL = os.environ.get("PUBLIC_BASE_URL", "http://127.0.0.1:8080")
 
 # SMTP (mail desactive tant que SMTP_HOST et MAIL_TO sont vides)
@@ -83,6 +89,13 @@ SMTP_STARTTLS = os.environ.get("SMTP_STARTTLS", "1") in ("1", "true", "True")
 MAIL_FROM = os.environ.get("MAIL_FROM", "gardiave@localhost")
 MAIL_TO = os.environ.get("MAIL_TO", "").strip()
 
-# Auth de l'API d'ecriture (mot de passe unique, lecture publique).
+# Mot de passe du compte `admin`.
 # Vide = ecriture desactivee (refus 503) : jamais de page ouverte en ecriture.
 ADMIN_PASSWORD = os.environ.get("ADMIN_PASSWORD", "").strip()
+# Cle de chiffrement des webhooks et du mot de passe SMTP. Vide = derivee de
+# ADMIN_PASSWORD, qu'on ne peut alors plus changer sans relier les canaux.
+SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
+# 1 = consultation sans connexion (usage local). A mettre a 0 des que l'outil est
+# partage : l'inventaire et les alertes ouvertes disent ou frapper.
+PUBLIC_READ = os.environ.get("PUBLIC_READ", "1") in ("1", "true", "True")
+SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))

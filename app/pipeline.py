@@ -1,12 +1,10 @@
 """Selection des CVE qui touchent une techno surveillee, scoring, alerte idempotente."""
 import json
-import logging
 import sys
-from datetime import datetime, timezone
 
-from . import config, db, ingest, scoring, util
+from . import config, db, families, ingest, osv, scoring, tracking, util, versions
 
-log = logging.getLogger(__name__)
+RANK = {scoring.P0: 0, scoring.P1: 1, scoring.P2: 2}
 
 
 def _log(msg):
@@ -20,11 +18,19 @@ def resolve_technos(con, names):
       - "vendor" seul          -> tout le vendor (product_n = "*"), c est l option A.
       - "vendor:product"       -> couple exact.
       - nom de produit unique  -> ce couple.
+      - "family:php"           -> la famille, telle que cochee dans l'interface.
+    Un paquet (`npm:lodash@4.17.15`) est l'affaire d'OSV, il est ignore ici.
     """
     resolved = []
     for raw in names:
         raw = (raw or "").strip()
         if not raw:
+            continue
+        if raw.startswith("family:"):
+            key = raw[len("family:"):]
+            resolved.append({"label": families.family_label(key), "family": key, "entry": raw})
+            continue
+        if osv.parse_package(raw):
             continue
         if ":" in raw:
             vendor, _, product = raw.partition(":")
@@ -42,6 +48,10 @@ def resolve_technos(con, names):
                              "product_n": products[0]["product_n"]})
             continue
         resolved.append({"label": raw, "vendor_n": None, "product_n": key, "unresolved": True})
+    declared = {row["techno"]: row["version"] for row in
+                con.execute("SELECT techno, version FROM inventory WHERE version IS NOT NULL")}
+    for techno in resolved:
+        techno["version"] = declared.get(techno.get("entry") or techno["label"])
     return resolved
 
 
@@ -53,26 +63,6 @@ def _compact(value):
     sans ca, FrankenPHP remonte sous la techno `php` par la clause product_n.
     """
     return "".join(ch for ch in str(value or "").lower() if ch.isalnum())
-
-
-def _match_clause(techno):
-    """Matching option A : par nom de vendor/produit, sans version.
-
-    Un techno "php" couvre les vendors `php` et `php_group` (prefixe de token),
-    mais pas `phpmyadmin` : GLOB 'php_*' exige le separateur.
-    Et la clause est restreinte aux lignes ou la cle compressee produit/vendor
-    n est pas un autre nom distinct de la techno (voir `_compact`).
-    """
-    vendor = techno.get("vendor_n")
-    product = techno.get("product_n")
-    if vendor and product == "*":
-        return ("(vendor_n = ? OR vendor_n GLOB ? OR product_n = ? OR product_n GLOB ?)",
-                [vendor, vendor + "_*", vendor, vendor + "_*"])
-    if vendor:
-        return ("(vendor_n = ? AND (product_n = ? OR product_n GLOB ?))",
-                [vendor, product, product + "_*"])
-    return ("(product_n = ? OR product_n GLOB ? OR vendor_n = ? OR vendor_n GLOB ?)",
-            [product, product + "_*", product, product + "_*"])
 
 
 def _brands(key):
@@ -121,65 +111,83 @@ def _is_false_positive(row, techno):
     return False
 
 
+class Matcher:
+    """Dit quelles technos surveillees un couple (vendor, produit) concerne.
+
+    Tout passe par des dictionnaires : le cout ne depend plus de la taille de
+    l'inventaire. L'ancienne requete empilait un `OR` par techno et SQLite la
+    refusait au-dela de 996 entrees.
+
+    Une techno "php" couvre `php` et `php_group` (prefixe de token), mais pas
+    `phpmyadmin`.
+    """
+
+    def __init__(self, technos):
+        self.families: dict[str, list] = {}
+        self.names: dict[str, list] = {}
+        self.pairs: dict[tuple, list] = {}
+        for techno in technos:
+            vendor, product = techno.get("vendor_n"), techno.get("product_n")
+            if techno.get("family"):
+                self.families.setdefault(techno["family"], []).append(techno)
+            elif vendor and product != "*":
+                self.pairs.setdefault((vendor, product), []).append(techno)
+            else:
+                self.names.setdefault(vendor or product, []).append(techno)
+
+    @staticmethod
+    def _prefixes(name):
+        parts = name.split("_")
+        return ["_".join(parts[:n]) for n in range(1, len(parts) + 1)]
+
+    def match(self, vendor_n, product_n) -> list:
+        found = []
+        if self.families:
+            found += self.families.get(families.family_key(vendor_n, product_n), [])
+        row = {"vendor_n": vendor_n, "product_n": product_n}
+        if self.names:
+            for name in dict.fromkeys(self._prefixes(vendor_n) + self._prefixes(product_n)):
+                found += [t for t in self.names.get(name, []) if not _is_false_positive(row, t)]
+        if self.pairs:
+            for name in self._prefixes(product_n):
+                found += [t for t in self.pairs.get((vendor_n, name), []) if not _is_false_positive(row, t)]
+        return found
+
+
 def candidate_ids(con, technos):
     """Ids de CVE dont au moins un produit correspond a une techno surveillee."""
-    clauses, params = [], []
-    for techno in technos:
-        clause, values = _match_clause(techno)
-        clauses.append(clause)
-        params.extend(values)
-    if not clauses:
+    if not technos:
         return []
-    sql = "SELECT DISTINCT cve_id, vendor_n, product_n FROM cve_products WHERE " + " OR ".join(clauses)
-    rows = con.execute(sql, params).fetchall()
-    keep = set()
-    for row in rows:
-        cve_id, vendor_n, product_n = row[0], row[1], row[2]
-        # une ligne suffit par CVE : si un des couples matches est legitime,
-        # la CVE reste candidate, meme si une autre ligne est un faux positif.
-        if cve_id in keep:
-            continue
-        if any(_pair_matches(vendor_n, product_n, t) for t in technos):
-            keep.add(cve_id)
-    return sorted(keep)
+    matcher = Matcher(technos)
+    pairs = [(row[0], row[1]) for row in con.execute("SELECT DISTINCT vendor_n, product_n FROM cve_products")
+             if matcher.match(row[0], row[1])]
+    con.execute("CREATE TEMP TABLE IF NOT EXISTS watched_pairs (vendor_n TEXT, product_n TEXT)")
+    con.execute("DELETE FROM watched_pairs")
+    con.executemany("INSERT INTO watched_pairs VALUES (?,?)", pairs)
+    rows = con.execute("SELECT DISTINCT p.cve_id FROM watched_pairs w JOIN cve_products p "
+                       "ON p.vendor_n = w.vendor_n AND p.product_n = w.product_n").fetchall()
+    con.commit()
+    # Les plus recentes d'abord : l'enrichissement est plafonne par cycle, il doit
+    # servir aux CVE du mois avant celles de 2012.
+    return sorted((row[0] for row in rows), key=_cve_order, reverse=True)
 
 
-def _pair_matches(vendor_n, product_n, techno):
-    """Un couple (vendor_n, product_n) est-il une vraie correspondance de la techno ?
-
-    Rejoue la clause sur la ligne, puis ecarte les faux positifs de marque
-    (`php` -> `frankenphp`).
-    """
-    row = {"vendor_n": vendor_n, "product_n": product_n}
-    if not _row_in_clause(row, techno):
-        return False
-    return not _is_false_positive(row, techno)
-
-
-def _row_in_clause(row, techno):
-    """Verification pure Python de `_match_clause` (evite un aller-retour SQL)."""
-    def glob(value, pattern):
-        return value.startswith(pattern[:-1]) if pattern.endswith("*") else value == pattern
-
-    vendor_n, product_n = row["vendor_n"], row["product_n"]
-    vendor, product = techno.get("vendor_n"), techno.get("product_n")
-    if vendor and product == "*":
-        return vendor_n == vendor or glob(vendor_n, vendor + "_*") or \
-            product_n == vendor or glob(product_n, vendor + "_*")
-    if vendor:
-        return vendor_n == vendor and (product_n == product or glob(product_n, product + "_*"))
-    return product_n == product or glob(product_n, product + "_*") or \
-        vendor_n == product or glob(vendor_n, product + "_*")
+def _cve_order(cve_id):
+    parts = cve_id.split("-")
+    if len(parts) == 3 and parts[1].isdigit() and parts[2].isdigit():
+        return (int(parts[1]), int(parts[2]), cve_id)
+    return (0, 0, cve_id)
 
 
 def _row_to_dict(row):
     return {key: row[key] for key in row.keys()}
 
 
-def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, now=None):
+def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, now=None, limits=None):
     """Score toutes les CVE candidates. Retourne la liste triee (P0 d abord)."""
     now = now or util.now_utc()
     until = until or now
+    matcher = Matcher(technos)
     ids = candidate_ids(con, technos)
     alerts = []
     enriched = 0
@@ -202,11 +210,17 @@ def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, 
                 failed.append((cve_id, repr(exc)))
             row = con.execute("SELECT * FROM cves WHERE id=?", (cve_id,)).fetchone()
         cve = _row_to_dict(row)
-        priority, reasons = scoring.score(cve, now=now)
+        priority, reasons = scoring.score(cve, now=now, limits=limits)
         cve["priority"] = priority
         cve["reasons"] = reasons
         cve["value"] = scoring.score_value(cve, priority)
-        cve["technos"] = _matching_labels(con, cve_id, technos)
+        matched = _matching(con, cve_id, matcher)
+        # Version declaree et correctement comparee : la faille ne nous concerne
+        # pas, ce n'est pas une alerte. Dans le doute, on garde.
+        matched = [t for t in matched if versions.verdict(cve.get("affected_json"), t)["state"] != "safe"]
+        if not matched:
+            continue
+        cve["technos"] = list(dict.fromkeys(t["label"] for t in matched))
         alerts.append(cve)
     order = {"P0": 0, "P1": 1, "P2": 2}
     alerts.sort(key=lambda c: (order[c["priority"]], -c["value"], c["id"]))
@@ -215,16 +229,17 @@ def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, 
     return alerts
 
 
+def _matching(con, cve_id, matcher):
+    """Technos surveillees que cette CVE touche, sans doublon."""
+    found = {}
+    for row in con.execute("SELECT DISTINCT vendor_n, product_n FROM cve_products WHERE cve_id=?", (cve_id,)):
+        for techno in matcher.match(row[0], row[1]):
+            found[techno.get("entry") or techno["label"]] = techno
+    return list(found.values())
+
+
 def _matching_labels(con, cve_id, technos):
-    labels = []
-    rows = con.execute("SELECT vendor_n, product_n FROM cve_products WHERE cve_id=?",
-                       (cve_id,)).fetchall()
-    for techno in technos:
-        for row in rows:
-            if _pair_matches(row[0], row[1], techno):
-                labels.append(techno["label"])
-                break
-    return labels
+    return [t["label"] for t in _matching(con, cve_id, Matcher(technos))]
 
 
 def is_new(alert, now=None, window_hours=None):
@@ -234,8 +249,7 @@ def is_new(alert, now=None, window_hours=None):
     (vraies KEV, historiques). On ne veut pas les pousser. Trois cas comptent :
       - la CVE vient d etre publiee (published >= now - window) ;
       - elle vient d entrer au KEV (kev_date >= now - window) ;
-      - elle est marquee enrichie depuis peu (decouverte dans un run precedent
-        par le feed NVD : published fait foi).
+      - son EPSS vient de franchir le seuil P0 (epss_p0_date >= now - window).
     Une CVE sans date de publication (uniquement vue dans le KEV) n est nouvelle
     que si sa date KEV est dans la fenetre.
     """
@@ -245,9 +259,10 @@ def is_new(alert, now=None, window_hours=None):
     published = util.parse_dt(alert.get("published"))
     if published is not None and published >= now - window:
         return True
-    kev_date = util.parse_dt(alert.get("kev_date"))
-    if kev_date is not None and kev_date >= now - window:
-        return True
+    for key in ("kev_date", "epss_p0_date"):
+        moment = util.parse_dt(alert.get(key))
+        if moment is not None and moment >= now - window:
+            return True
     return False
 
 
@@ -257,11 +272,10 @@ def persist(con, alerts, now=None, only_new=None, window_hours=None):
     `only_new` (defaut True) : n insere que les CVE nouvelles au sens de
     `is_new`. Les historiques au-dessus du seuil restent consultables via
     l API et le feed, elles ne deviennent jamais une alerte poussee.
-    `first_run` : si la table alerts est vide, on ne pousse rien du tout
-    (premier remplissage = historique), sauf si only_new=False demande
-    explicitement un backfill.
+
+    Une alerte existante qui passe de P1 a P0 est aggravee : c'est toujours la
+    meme alerte, mais elle repart vers les canaux. Une priorite ne redescend pas.
     """
-    from . import util  # local : evite un import circulaire a l import du module
     now = now or util.now_utc()
     if only_new is None:
         only_new = config.ONLY_NEW_ALERTS
@@ -270,14 +284,30 @@ def persist(con, alerts, now=None, only_new=None, window_hours=None):
     for alert in alerts:
         if alert["priority"] == scoring.P2:
             continue
-        if only_new and not is_new(alert, now=now, window_hours=window_hours):
+        reasons = json.dumps(alert["reasons"], ensure_ascii=False)
+        technos = json.dumps(alert["technos"], ensure_ascii=False)
+        known = con.execute("SELECT priority FROM alerts WHERE cve_id=?", (alert["id"],)).fetchone()
+        if known is not None:
+            if RANK[alert["priority"]] < RANK[known["priority"]]:
+                con.execute("UPDATE alerts SET priority=?, reasons=?, technos=?, escalated_at=?, notified=0 "
+                            "WHERE cve_id=?", (alert["priority"], reasons, technos, util.iso(now), alert["id"]))
+                tracking.record_escalation(con, alert["id"], known["priority"], alert["priority"],
+                                           "; ".join(alert["reasons"]))
+            elif alert["priority"] == known["priority"]:
+                con.execute("UPDATE alerts SET reasons=?, technos=? WHERE cve_id=?",
+                            (reasons, technos, alert["id"]))
+            continue
+        fresh = is_new(alert, now=now, window_hours=window_hours)
+        # Une dependance dont la version exacte est touchee merite d'etre vue meme
+        # si l'avis est ancien, mais elle reste dans l'interface, sans message.
+        if only_new and not fresh and not alert.get("confirmed"):
             skipped += 1
             continue
-        cur = con.execute(
-            "INSERT OR IGNORE INTO alerts (cve_id, priority, reasons, technos, created_at) VALUES (?,?,?,?,?)",
-            (alert["id"], alert["priority"], json.dumps(alert["reasons"], ensure_ascii=False),
-             json.dumps(alert["technos"], ensure_ascii=False), util.iso(now)))
-        created += cur.rowcount
+        con.execute(
+            "INSERT INTO alerts (cve_id, priority, reasons, technos, created_at, notified) VALUES (?,?,?,?,?,?)",
+            (alert["id"], alert["priority"], reasons, technos, util.iso(now),
+             1 if only_new and not fresh else 0))
+        created += 1
     con.commit()
     return created, skipped
 
@@ -290,7 +320,7 @@ def format_alert_line(alert):
         ",".join(alert.get("technos") or []), "; ".join(alert["reasons"]))
 
 
-def group_by_techno(alerts, day=None):
+def group_by_techno(alerts, day=None, technos=None):
     """Regroupe les alertes par (techno, jour) : une vague editeur = un message.
 
     7 CVE PHP du 19/11 donnent UN groupe « PHP : 7 failles critiques », pas 7
@@ -298,6 +328,9 @@ def group_by_techno(alerts, day=None):
 
     Les alertes viennent soit du pipeline (`id` = identifiant CVE), soit de l API
     (`cve_id` + `id` = cle primaire SQL) : on normalise sur `cve_id`.
+
+    `technos` (sortie de `resolve_technos`) apporte les versions declarees : le
+    correctif affiche devient celui de la branche installee.
     """
     from .notify import AlertGroup
 
@@ -310,22 +343,35 @@ def group_by_techno(alerts, day=None):
         for techno in (alert.get("technos") or ["?"]):
             buckets.setdefault((techno, key_date), []).append(alert)
 
-    rank = {scoring.P0: 0, scoring.P1: 1, scoring.P2: 2}
+    declared = {t["label"]: t for t in technos or [] if t.get("version")}
     groups = []
     for (techno, key_date), items in buckets.items():
-        priority = min((a["priority"] for a in items), key=lambda p: rank.get(p, 9))
+        priority = min((a["priority"] for a in items), key=lambda p: RANK.get(p, 9))
         items.sort(key=lambda a: (-(a.get("cvss") or 0), a["id"]))
         groups.append(AlertGroup(techno=techno, priority=priority, window_date=key_date,
-                                 cves=[_cve_brief(a) for a in items]))
-    groups.sort(key=lambda g: (rank.get(g.priority, 9), g.window_date), reverse=False)
+                                 cves=[_cve_brief(a, declared.get(techno)) for a in items]))
+    # A priorite egale, la vague la plus recente d'abord.
+    groups.sort(key=lambda g: g.window_date, reverse=True)
+    groups.sort(key=lambda g: RANK.get(g.priority, 9))
     return groups
 
 
-def _cve_brief(alert):
-    return {"id": alert.get("cve_id") or alert.get("id"), "title": alert.get("title"),
-            "cvss": alert.get("cvss"),
-            "epss": alert.get("epss"), "reasons": alert.get("reasons") or [],
-            "fixed_versions": fixed_versions(alert)}
+def _cve_brief(alert, techno=None):
+    brief = {"id": alert.get("cve_id") or alert.get("id"), "title": alert.get("title"),
+             "cvss": alert.get("cvss"),
+             "epss": alert.get("epss"), "reasons": alert.get("reasons") or [],
+             "fixed_versions": fixed_versions(alert), "priority": alert.get("priority"),
+             "kev": bool(alert.get("kev")), "escalated": bool(alert.get("escalated_at"))}
+    if techno:
+        verdict = versions.verdict(alert.get("affected_json"), techno)
+        brief["version"] = {"installed": techno["version"], **verdict}
+        if verdict["fix"]:
+            brief["fixed_versions"] = [verdict["fix"]]
+    # Suivi, present quand l'alerte vient de l'API.
+    for key in ("status", "note", "updated_by", "updated_at", "created_at"):
+        if key in alert:
+            brief[key] = alert[key]
+    return brief
 
 
 def fixed_versions(alert):
@@ -367,18 +413,20 @@ def fixed_versions(alert):
 
 
 def fresh_alerts(con, alerts, now=None, window_hours=None):
-    """CVE nouvelles au sens de `is_new`, pas encore poussees (notified=0).
-
-    Le push Teams ne part que sur cette liste : ni historique, ni doublon.
-    """
+    """Alertes encore a pousser : ni historique, ni deja envoyee, ni deja traitee."""
     out = []
     for alert in alerts:
         if alert["priority"] == scoring.P2:
             continue
-        if not is_new(alert, now=now, window_hours=window_hours):
-            continue
-        row = con.execute("SELECT notified FROM alerts WHERE cve_id=?", (alert["id"],)).fetchone()
-        if row is not None and row["notified"]:
+        row = con.execute(
+            "SELECT a.notified, a.priority, a.escalated_at, s.status FROM alerts a "
+            "LEFT JOIN alert_states s ON s.cve_id = a.cve_id WHERE a.cve_id=?", (alert["id"],)).fetchone()
+        if row is not None:
+            if row["notified"] or row["status"] in tracking.CLOSED:
+                continue
+            alert = {**alert, "priority": row["priority"], "escalated_at": row["escalated_at"]}
+        if not (row is not None and row["escalated_at"]) and \
+                not is_new(alert, now=now, window_hours=window_hours):
             continue
         out.append(alert)
     return out
@@ -393,56 +441,146 @@ def mark_notified(con, alerts, now=None):
     return len(ids)
 
 
+def push(con, fresh, technos=None, gateway=None, p1_allowed=True, p0_allowed=True):
+    """Envoie les alertes a chaque canal, et ne considere livre que ce qui l'est.
+
+    Chaque canal a sa propre file : celui qui echoue sera relance au cycle
+    suivant, sans doublon pour les autres. Le canal `dryrun` ne livre rien, il ne
+    marque donc jamais une alerte comme envoyee.
+    """
+    from .notify import Gateway, build_gateway
+
+    gateway = gateway or build_gateway()
+    due = [a for a in fresh if (p0_allowed if a["priority"] == scoring.P0 else p1_allowed)]
+    receipts = []
+    real = [n for n in gateway.notifiers if n.name != "dryrun"]
+    for notifier in gateway.notifiers:
+        todo = [a for a in due if not _delivered(con, a, notifier.name)]
+        if not todo:
+            continue
+        receipt = Gateway([notifier]).send(group_by_techno(todo, technos=technos))[0]
+        receipts.append(receipt)
+        if notifier not in real:
+            continue
+        done = [a for a in todo if receipt.ok or a["id"] in receipt.delivered]
+        con.executemany("INSERT OR IGNORE INTO deliveries (cve_id, priority, channel, sent_at) VALUES (?,?,?,?)",
+                        [(a["id"], a["priority"], notifier.name, util.iso(util.now_utc())) for a in done])
+        con.commit()
+    if real:
+        mark_notified(con, [a for a in due if all(_delivered(con, a, n.name) for n in real)])
+    return receipts, len(fresh) - len(due), group_by_techno(due, technos=technos)
+
+
+def _delivered(con, alert, channel):
+    return con.execute("SELECT 1 FROM deliveries WHERE cve_id=? AND priority=? AND channel=?",
+                       (alert["id"], alert["priority"], channel)).fetchone() is not None
+
+
 def run_cycle(con, watch, dry_run=False, now=None, refresh_sources=False):
     """Un cycle complet : rafraichissement des flux, evaluation, push.
 
-    `refresh_sources` telecharge le feed NVD recent (3 Mo, 8 400 CVE) avant
-    d'evaluer : sans ca, un cron horaire relit une base figee a l'installation.
+    `refresh_sources` telecharge les sources dues (NVD recent, KEV, EPSS, avis
+    editeurs) avant d'evaluer : sans ca, un cron horaire relit une base figee a
+    l'installation. Tout cycle laisse une ligne dans `runs`, echec compris.
     """
-    from . import incremental
-    from .notify import build_gateway
-
-    now = now or util.now_utc()
-    started = util.iso(now)
-    refreshed = 0
-    if refresh_sources:
-        try:
-            path = incremental.fetch_recent()
-            refreshed = incremental.ingest_recent(con, path)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("rafraichissement du feed recent en echec : %r", exc)
-    technos = resolve_technos(con, watch)
-    alerts = evaluate(con, technos, now=now, enrich=True)
-    # Les libs (npm:lodash@4.17.15) ne sont pas dans le CPE NVD : OSV les couvre.
-    alerts.extend(osv_alerts(watch, now=now))
-    created, skipped = (0, 0) if dry_run else persist(con, alerts, now=now)
-    groups, receipts = [], []
-    if not dry_run:
-        fresh = fresh_alerts(con, alerts, now=now)
-        groups = group_by_techno(fresh)
-        if groups:
-            receipts = build_gateway().send(groups)
-            if any(r.ok for r in receipts):
-                mark_notified(con, fresh, now=now)
-    stats = {"technos": [t["label"] for t in technos],
-             "candidates": len(alerts),
-             "P0": sum(1 for a in alerts if a["priority"] == "P0"),
-             "P1": sum(1 for a in alerts if a["priority"] == "P1"),
-             "P2": sum(1 for a in alerts if a["priority"] == "P2"),
-             "created": created, "historical_skipped": skipped, "refreshed": refreshed,
-             "groups": len(groups), "pushed": sum(1 for r in receipts if r.ok),
-             "receipts": [r.to_dict() for r in receipts], "dry_run": dry_run}
-    con.execute("INSERT INTO runs (started_at, finished_at, stats) VALUES (?,?,?)",
-                (started, util.iso(util.now_utc()), json.dumps(stats, ensure_ascii=False)))
-    con.commit()
+    started = util.iso(now or util.now_utc())
+    try:
+        alerts, stats = _cycle(con, watch, dry_run, now or util.now_utc(), refresh_sources)
+    except Exception as exc:
+        con.rollback()
+        _save_run(con, started, {"error": repr(exc)[:300], "dry_run": dry_run})
+        raise
+    _save_run(con, started, stats)
     return alerts, stats
 
 
-def osv_alerts(watch, now=None):
-    """Alertes issues d'OSV pour les libs declarees `ecosystem:nom@version`."""
-    from . import osv
+def _save_run(con, started, stats):
+    con.execute("INSERT INTO runs (started_at, finished_at, stats) VALUES (?,?,?)",
+                (started, util.iso(util.now_utc()), json.dumps(stats, ensure_ascii=False)))
+    con.commit()
 
+
+def _cycle(con, watch, dry_run, now, refresh_sources):
+    from . import incremental, scheduler
+
+    sources = incremental.refresh_sources(con) if refresh_sources else {}
+    technos = resolve_technos(con, watch)
+    alerts = evaluate(con, technos, now=now, enrich=True)
+    # Les libs (npm:lodash@4.17.15) ne sont pas dans le CPE NVD : OSV les couvre.
+    packages = [label for label in watch if osv.parse_package(label)]
+    if packages and (not refresh_sources or _osv_due(con)):
+        found = osv_alerts(packages, now=now, con=con)
+        if not dry_run:
+            _store_osv(con, found)
+        alerts = _merge(alerts + found)
+        failed = "%d paquet(s) sans reponse : %s" % (len(osv.FAILED), ", ".join(osv.FAILED[:3])) \
+            if osv.FAILED else None
+        db.set_source(con, "osv", items=len(packages), error=failed)
+        if failed:
+            sources["osv"] = {"ok": False, "error": failed}
+    created, skipped = (0, 0) if dry_run else persist(con, alerts, now=now)
+    groups, receipts, held = [], [], 0
+    if not dry_run:
+        open_hours = scheduler.business_hours_now()
+        receipts, held, groups = push(con, fresh_alerts(con, alerts, now=now), technos=technos,
+                                      p1_allowed=open_hours,
+                                      p0_allowed=open_hours or config.PUSH_P0_ANYTIME)
+    return alerts, {
+        "technos": [t["label"] for t in technos] + packages,
+        "candidates": len(alerts),
+        "P0": sum(1 for a in alerts if a["priority"] == "P0"),
+        "P1": sum(1 for a in alerts if a["priority"] == "P1"),
+        "P2": sum(1 for a in alerts if a["priority"] == "P2"),
+        "created": created, "historical_skipped": skipped,
+        "refreshed": (sources.get("nvd") or {}).get("items") or 0,
+        "source_errors": {k: v["error"] for k, v in sources.items() if not v["ok"]},
+        "groups": len(groups), "held": held, "pushed": sum(1 for r in receipts if r.ok),
+        "receipts": [r.to_dict() for r in receipts], "dry_run": dry_run}
+
+
+def _merge(alerts):
+    """Une CVE vue par deux chemins (CPE et OSV, ou deux paquets) reste une alerte."""
+    merged: dict[str, dict] = {}
+    for alert in alerts:
+        known = merged.get(alert["id"])
+        if known is None:
+            merged[alert["id"]] = alert
+            continue
+        best = min(known, alert, key=lambda a: RANK[a["priority"]])
+        merged[alert["id"]] = {**known, "priority": best["priority"], "reasons": best["reasons"],
+                               "technos": list(dict.fromkeys(known["technos"] + alert["technos"])),
+                               "confirmed": known.get("confirmed") or alert.get("confirmed")}
+    return list(merged.values())
+
+
+def _osv_due(con):
+    row = con.execute("SELECT last_ok, error FROM sources WHERE name='osv'").fetchone()
+    age = util.age_hours(row["last_ok"]) if row else None
+    return age is None or bool(row["error"]) or age >= 1
+
+
+def _store_osv(con, alerts):
+    """Fiche CVE des avis OSV : sans elle, l'alerte n'a ni titre, ni score, ni page."""
+    for alert in alerts:
+        if alert["priority"] == scoring.P2:
+            continue
+        known = con.execute("SELECT 1 FROM cves WHERE id=?", (alert["id"],)).fetchone()
+        if known is None:
+            db.upsert_cve(con, alert)
+        else:
+            con.execute("UPDATE cves SET title=COALESCE(title, ?), cvss=COALESCE(cvss, ?), "
+                        "affected_json=COALESCE(affected_json, ?) WHERE id=?",
+                        (alert["title"], alert["cvss"], alert["affected_json"], alert["id"]))
+    con.commit()
+
+
+def osv_alerts(watch, now=None, con=None):
+    """Alertes issues d'OSV pour les libs declarees `ecosystem:nom@version`.
+
+    Avec `con`, le KEV et l'EPSS deja en base completent l'avis OSV.
+    """
     now = now or util.now_utc()
+    osv.FAILED.clear()
     out = []
     for label in watch:
         parsed = osv.parse_package(label)
@@ -451,13 +589,16 @@ def osv_alerts(watch, now=None):
         ecosystem, name, version = parsed
         for vuln in osv.query(ecosystem, name, version):
             cvss = vuln.get("cvss")
-            kev = 0
-            epss = None
+            local = con.execute("SELECT kev, kev_date, epss, epss_date, epss_p0_date FROM cves WHERE id=?",
+                                (vuln["id"],)).fetchone() if con is not None else None
+            local = dict(local) if local else {}
             cve = {
                 "id": vuln["id"], "title": vuln.get("title"), "description": vuln.get("title"),
                 "published": vuln.get("published"), "last_modified": vuln.get("published"),
                 "cvss": cvss, "cvss_version": "osv", "severity": vuln.get("severity"),
-                "epss": epss, "epss_date": None, "kev": kev, "kev_date": None,
+                "epss": local.get("epss"), "epss_date": local.get("epss_date"),
+                "epss_p0_date": local.get("epss_p0_date"),
+                "kev": local.get("kev") or 0, "kev_date": local.get("kev_date"),
                 "kev_ransomware": None, "vendor_cna": 0, "has_versions": 1 if vuln.get("fixed_versions") else 0,
                 "affected_json": json.dumps([{"vendor": ecosystem, "product": name,
                                               "versions": [{"status": "affected",
@@ -474,5 +615,5 @@ def osv_alerts(watch, now=None):
                 reasons = reasons + ["avis OSV %s sur une dependance" % vuln.get("severity")]
             out.append({**cve, "priority": priority, "reasons": reasons,
                         "value": scoring.score_value(cve, priority),
-                        "technos": [label]})
+                        "technos": [label], "confirmed": version is not None})
     return out

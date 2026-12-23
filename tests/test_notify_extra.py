@@ -206,10 +206,58 @@ def test_carte_teams_titre_global():
     assert len([b for b in card["body"] if b["type"] == "Container"]) == 2
 
 
-def test_carte_slack_limite_les_blocs():
-    from app.notify.slack import blocks_for
-    blocks = blocks_for([_group(1, techno="t%d" % i) for i in range(60)])
-    assert len(blocks) <= 50 * 3
+def _recorder(monkeypatch, codes=None):
+    """Remplace le POST par un enregistreur ; `codes` donne les reponses successives."""
+    sent, answers = [], list(codes or [])
+
+    def fake(url, payload):
+        code = answers.pop(0) if answers else 200
+        if code == 200:
+            sent.append(payload)
+        return code == 200, "HTTP %s" % code, code
+
+    for name in ("slack", "discord", "teams"):
+        monkeypatch.setattr("app.notify.%s.post_json" % name, fake)
+    return sent
+
+
+def test_slack_decoupe_sous_cinquante_blocs(monkeypatch):
+    from app.notify.slack import SlackNotifier
+    sent = _recorder(monkeypatch)
+    receipt = SlackNotifier("https://x").send([_group(1, techno="t%d" % i) for i in range(40)])
+    assert receipt.ok and len(sent) == 3
+    assert all(len(p["blocks"]) <= 50 for p in sent)
+    assert sum(b["type"] == "divider" for p in sent for b in p["blocks"]) == 40
+
+
+def test_discord_envoie_au_dela_de_dix_groupes(monkeypatch):
+    from app.notify.discord import DiscordNotifier
+    sent = _recorder(monkeypatch)
+    assert DiscordNotifier("https://x").send([_group(1, techno="t%d" % i) for i in range(23)]).ok
+    assert sum(len(p["embeds"]) for p in sent) == 23
+
+
+def test_teams_reste_sous_la_limite_de_taille(monkeypatch):
+    from app.notify.teams import TeamsNotifier
+    sent = _recorder(monkeypatch)
+    assert TeamsNotifier("https://x").send([_group(10, techno="t%d" % i) for i in range(30)]).ok
+    assert len(sent) > 1 and all(len(json.dumps(p).encode()) < 28_000 for p in sent)
+
+
+def test_un_envoi_interrompu_dit_ce_qui_est_parti(monkeypatch):
+    from app.notify.discord import DiscordNotifier
+    _recorder(monkeypatch, [200, 500])
+    groups = [AlertGroup(techno="t%d" % i, priority="P1", window_date="x", cves=[{"id": "CVE-%d" % i}])
+              for i in range(15)]
+    receipt = DiscordNotifier("https://x").send(groups)
+    assert receipt.ok is False
+    assert receipt.delivered == {"CVE-%d" % i for i in range(10)}
+
+
+def test_une_erreur_reseau_ne_montre_pas_le_webhook(monkeypatch):
+    monkeypatch.setattr("time.sleep", lambda *_: None)
+    ok, detail, _ = notify.post_json("http://127.0.0.1:9/secret-token", {})
+    assert ok is False and "secret-token" not in detail
 
 
 def test_embeds_discord_limites_a_dix():

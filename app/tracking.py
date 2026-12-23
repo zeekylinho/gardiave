@@ -20,6 +20,24 @@ STATUSES = [
 ]
 STATUS_KEYS = [key for key, _, _ in STATUSES]
 STATUS_LABELS = {key: label for key, label, _ in STATUSES}
+CLOSED = ("patchee", "ignoree")
+
+
+def add_event(con, cve_id: str, action: str, by: str = "", note: str = "") -> None:
+    con.execute("INSERT INTO alert_events (cve_id, at, by, action, note) VALUES (?,?,?,?,?)",
+                (cve_id, util.iso(util.now_utc()), by, action, note))
+
+
+def record_escalation(con, cve_id: str, before: str, after: str, why: str) -> None:
+    """Une alerte s'aggrave. Si elle avait ete ignoree, la decision est a revoir."""
+    add_event(con, cve_id, "aggravée de %s à %s" % (before, after), "Gardiave", why)
+    con.execute("UPDATE alert_states SET status='nouvelle' WHERE cve_id=? AND status='ignoree'", (cve_id,))
+
+
+def history(con, cve_id: str) -> list[dict]:
+    rows = con.execute("SELECT at, by, action, note FROM alert_events WHERE cve_id=? ORDER BY id DESC",
+                       (cve_id,)).fetchall()
+    return [dict(row) for row in rows]
 
 
 def ensure_rows(con) -> None:
@@ -47,6 +65,7 @@ def set_status(con, cve_id: str, status: str, by: str = "", note: str = "") -> d
         "VALUES (?,?,?,?,?) ON CONFLICT(cve_id) DO UPDATE SET status=excluded.status, "
         "note=excluded.note, updated_by=excluded.updated_by, updated_at=excluded.updated_at",
         (cve_id, status, note, by, util.iso(util.now_utc())))
+    add_event(con, cve_id, STATUS_LABELS[status].lower(), by, note)
     con.commit()
     return {"cve_id": cve_id, "status": status, "by": by, "note": note}
 

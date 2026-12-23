@@ -76,9 +76,14 @@ def test_nvd_products_ignore_les_cpe_non_vulnerables():
     assert ingest._nvd_products(obj) == []
 
 
-def test_nvd_products_ignore_les_cpe_os():
-    obj = _nvd_cve(cpe="cpe:2.3:o:linux:linux_kernel:6.1:*:*:*:*:*:*:*")
-    assert ingest._nvd_products(obj) == []
+@pytest.mark.parametrize("cpe,expected", [
+    ("cpe:2.3:o:fortinet:fortios:7.4:*:*:*:*:*:*:*", ("fortinet", "fortios")),
+    ("cpe:2.3:o:cisco:ios_xe:17.9:*:*:*:*:*:*:*", ("cisco", "ios_xe")),
+    ("cpe:2.3:h:zyxel:nas326:-:*:*:*:*:*:*:*", ("zyxel", "nas326")),
+])
+def test_nvd_products_garde_systemes_et_materiel(cpe, expected):
+    """Un parc d'infrastructure, c'est d'abord des CPE `o`."""
+    assert ingest._nvd_products(_nvd_cve(cpe=cpe)) == [expected]
 
 
 def test_nvd_has_versions():

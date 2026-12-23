@@ -1,28 +1,23 @@
-"""API Gardiave : lecture publique, ecriture protegee par ADMIN_PASSWORD."""
+"""API Gardiave : lecture selon PUBLIC_READ, ecriture reservee aux comptes connectes."""
 from __future__ import annotations
 
 import json
-import logging
-import secrets
-import threading
+import sqlite3
 from pathlib import Path
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query
-from fastapi.responses import FileResponse, Response
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (advisories, channels, config, db, detect, export, pipeline,
-               scheduler, tracking, util)
+from . import (advisories, auth, channels, config, db, detect, export, incremental,
+               pipeline, scheduler, settings, tracking, users, util, versions)
 
 APP_DIR = Path(__file__).resolve().parent
 UI_DIST = APP_DIR.parent / "ui" / "dist"
-log = logging.getLogger(__name__)
 
-# Empeche deux cycles simultanes : le cron et le bouton "lancer maintenant"
-# peuvent tomber en meme temps, et deux cycles concurrents ecrivent les alertes
-# en double.
-_CYCLE_LOCK = threading.Lock()
+# Ecrans de l'interface : le serveur rend la meme page, le navigateur lit l'URL.
+UI_PATHS = ("/alertes", "/perimetre", "/reglages", "/journal")
 
 
 def _looks_like_garbage(vendor_n: str) -> bool:
@@ -43,37 +38,42 @@ _FAMILY_CACHE: dict = {"key": None, "payload": None}
 def _family_payload(con) -> dict:
     """Calcule (et met en cache) les familles a partir du catalogue en base.
 
-    Sans cache, chaque requete recompilait 34 226 classifications et 70 regex :
-    38 s de reponse mesurees. Le catalogue ne change qu'a l'ingestion, la cle
-    de cache est donc (nombre de technos, nombre de vendors surveilles).
+    Le catalogue ne bouge qu'a l'ingestion : la cle est son nombre de lignes et
+    son dernier identifiant. Les classifications elles-memes sont memorisees par
+    couple, donc une mise a jour ne recalcule que les nouveaux.
     """
     from .categories import classify
     from .families import family_buckets
 
-    rows = con.execute("SELECT vendor_n, product_n FROM technos").fetchall()
-    watched = {r["techno"] for r in con.execute("SELECT techno FROM inventory")}
-    key = (len(rows), len(watched), sum(1 for r in rows if r[0]))
-    if _FAMILY_CACHE["key"] == key:
-        payload = dict(_FAMILY_CACHE["payload"])
-        payload["watched"] = watched
-        return payload
-
-    cats = {"%s|%s" % (r[0], r[1]): classify(r[0], r[1]) for r in rows}
-    clean = [(r[0], r[1]) for r in rows if not _looks_like_garbage(r[0])]
-    buckets = family_buckets(clean, cats)
-    _FAMILY_CACHE["key"] = key
-    _FAMILY_CACHE["payload"] = {"buckets": buckets, "total": len(rows)}
-    return {"buckets": buckets, "total": len(rows), "watched": watched}
+    key = tuple(con.execute("SELECT COUNT(*), MAX(id) FROM technos").fetchone())
+    if _FAMILY_CACHE["key"] != key:
+        rows = con.execute("SELECT vendor_n, product_n FROM technos").fetchall()
+        cats = {"%s|%s" % (r[0], r[1]): classify(r[0], r[1]) for r in rows}
+        clean = [(r[0], r[1]) for r in rows if not _looks_like_garbage(r[0])]
+        _FAMILY_CACHE["payload"] = {"buckets": family_buckets(clean, cats), "total": len(rows)}
+        _FAMILY_CACHE["key"] = key
+    return _FAMILY_CACHE["payload"]
 
 
-def require_admin(x_admin_token: str | None = Header(default=None)):
-    """Ecriture ouverte = non. Mot de passe unique en variable d'environnement."""
-    if not config.ADMIN_PASSWORD:
-        raise HTTPException(status_code=503,
-                            detail="ADMIN_PASSWORD non configuré : écriture désactivée")
-    if not x_admin_token or not secrets.compare_digest(x_admin_token, config.ADMIN_PASSWORD):
-        raise HTTPException(status_code=401, detail="token administrateur invalide")
-    return True
+def _watch(con, entry: str, version: str | None = None) -> None:
+    """Ajoute une entree a l'inventaire. Un paquet reimporte remplace son ancienne version."""
+    from .osv import parse_package
+
+    if parse_package(entry) and "@" in entry:
+        stem = entry.rpartition("@")[0]
+        for row in con.execute("SELECT techno FROM inventory").fetchall():
+            if row["techno"].rpartition("@")[0] == stem:
+                con.execute("DELETE FROM inventory WHERE techno=?", (row["techno"],))
+        con.execute("DELETE FROM sources WHERE name='osv'")  # a evaluer des le prochain cycle
+    con.execute("INSERT INTO inventory (techno, added_at, version) VALUES (?, datetime('now'), ?) "
+                "ON CONFLICT(techno) DO UPDATE SET version=COALESCE(excluded.version, version)",
+                (entry, version))
+
+
+def _text(payload: dict, key: str, limit: int = 500) -> str:
+    """Champ texte d'un corps JSON libre : absent, nul ou d'un autre type -> chaine vide."""
+    value = payload.get(key)
+    return value.strip()[:limit] if isinstance(value, str) else ""
 
 
 class InventoryPayload(BaseModel):
@@ -81,17 +81,110 @@ class InventoryPayload(BaseModel):
 
 
 def create_app():
-    app = FastAPI(title="gardiave", version="0.2.0",
+    app = FastAPI(title="gardiave", version="0.3.0",
                   description="Veille de failles par techno, alertes rares et justes.")
+    guard = auth.Guard()
+    require_admin = guard.require("admin")
+    require_member = guard.require("member")
 
-    @app.get("/health")
-    def health():
+    @app.middleware("http")
+    async def private_read(request: Request, call_next):
+        """Avec PUBLIC_READ=0, tout est ferme sauf l'interface et la connexion."""
+        path = request.url.path
+        open_path = path in ("/", "/health", "/login", "/logout", "/me") or \
+            path.startswith(("/assets/", "/app", "/cve/") + UI_PATHS)
+        if not config.PUBLIC_READ and not open_path and guard.identify(request) is None:
+            return JSONResponse({"detail": "connexion requise"}, status_code=401)
+        return await call_next(request)
+
+    # ---- connexion -------------------------------------------------------
+    @app.get("/me")
+    def me(request: Request):
+        user = guard.identify(request)
+        return {"user": user, "public_read": config.PUBLIC_READ, "writable": bool(config.ADMIN_PASSWORD)}
+
+    @app.post("/login")
+    def login(payload: dict, request: Request, response: Response):
+        user, token = guard.login(request, _text(payload, "username") or "admin",
+                                  payload.get("password") if isinstance(payload.get("password"), str) else "")
+        response.set_cookie(auth.COOKIE, token, httponly=True, samesite="strict",
+                            secure=request.url.scheme == "https",
+                            max_age=int(config.SESSION_HOURS * 3600))
+        return {"user": user}
+
+    @app.post("/logout")
+    def logout(request: Request, response: Response):
+        auth.close_session(request.cookies.get(auth.COOKIE))
+        response.delete_cookie(auth.COOKIE)
+        return {"ok": True}
+
+    # ---- comptes ---------------------------------------------------------
+    @app.get("/users", dependencies=[Depends(require_admin)])
+    def users_list():
         con = db.connect()
         try:
-            return {"status": "ok",
-                    "cves": con.execute("SELECT COUNT(*) FROM cves").fetchone()[0],
-                    "technos": con.execute("SELECT COUNT(*) FROM technos").fetchone()[0],
-                    "alerts": con.execute("SELECT COUNT(*) FROM alerts").fetchone()[0]}
+            return {"users": users.list_users(con)}
+        finally:
+            con.close()
+
+    @app.post("/users", dependencies=[Depends(require_admin)])
+    def users_create(payload: dict):
+        username = _text(payload, "username", 60).lower()
+        password = payload.get("password")
+        if not username or username == "admin":
+            raise HTTPException(status_code=400, detail="identifiant vide ou réservé")
+        con = db.connect()
+        try:
+            return users.create_user(con, username, password if isinstance(password, str) else "",
+                                     display_name=_text(payload, "display_name", 80),
+                                     role=_text(payload, "role") or "member")
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="cet identifiant existe déjà")
+        finally:
+            con.close()
+
+    @app.delete("/users/{username}", dependencies=[Depends(require_admin)])
+    def users_delete(username: str):
+        con = db.connect()
+        try:
+            if not users.delete_user(con, username):
+                raise HTTPException(status_code=404, detail="compte inconnu")
+            con.execute("DELETE FROM sessions WHERE username=?", (username.strip().lower(),))
+            con.commit()
+            return {"ok": True}
+        finally:
+            con.close()
+
+    @app.get("/health")
+    def health(request: Request):
+        """`status` dit que le serveur repond, `data` que la donnee est a jour."""
+        con = db.connect()
+        try:
+            states = incremental.source_states(con)
+            bad = [row["name"] for row in states if row["state"] != "ok"]
+            out = {"status": "ok", "data": "ok" if not bad else "degraded", "degraded": bad}
+            if config.PUBLIC_READ or guard.identify(request):
+                out.update({name: con.execute("SELECT COUNT(*) FROM " + name).fetchone()[0]
+                            for name in ("cves", "technos", "alerts")})
+            return out
+        finally:
+            con.close()
+
+    @app.get("/overview")
+    def overview():
+        """De quoi dire honnetement ce que vaut un ecran d'alertes vide."""
+        con = db.connect()
+        try:
+            last = con.execute("SELECT started_at, stats FROM runs ORDER BY id DESC LIMIT 1").fetchone()
+            stats = json.loads(last["stats"] or "{}") if last else {}
+            return {"scope": len(scheduler.watch_list(con)), "sources": incremental.source_states(con),
+                    "catalog": con.execute("SELECT COUNT(*) FROM technos").fetchone()[0],
+                    "channels": [c["label"] for c in channels.channel_status(con) if c["active"]],
+                    "dry_run": config.DRY_RUN, "window_days": round(config.NEW_WINDOW_HOURS / 24),
+                    "held": stats.get("held") or 0, "last_run": last["started_at"] if last else None,
+                    "last_error": stats.get("error")}
         finally:
             con.close()
 
@@ -117,8 +210,77 @@ def create_app():
     def get_inventory():
         con = db.connect()
         try:
-            rows = con.execute("SELECT techno, added_at FROM inventory ORDER BY techno").fetchall()
-            return {"technos": [r["techno"] for r in rows], "items": [dict(r) for r in rows]}
+            rows = con.execute("SELECT techno, added_at, version FROM inventory ORDER BY techno").fetchall()
+            labels = {t.get("entry") or t["label"]: t["label"]
+                      for t in pipeline.resolve_technos(con, [r["techno"] for r in rows])}
+            return {"technos": [r["techno"] for r in rows],
+                    "items": [{**dict(r), "label": labels.get(r["techno"], r["techno"])} for r in rows]}
+        finally:
+            con.close()
+
+    @app.post("/inventory/items", dependencies=[Depends(require_admin)])
+    def inventory_add(payload: dict):
+        """Ajoute des entrees : `{"items": [{"entry": "family:php", "version": "8.3.30"}]}`."""
+        items = payload.get("items")
+        if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+            raise HTTPException(status_code=400, detail="liste d'entrées attendue")
+        con = db.connect()
+        try:
+            for item in items:
+                entry = _text(item, "entry", 300)
+                if not util.normalize(entry):
+                    raise HTTPException(status_code=400, detail="entrée vide")
+                _watch(con, entry, _text(item, "version", 60) or None)
+            con.commit()
+            return {"added": len(items), "inventory_size": len(scheduler.watch_list(con))}
+        finally:
+            con.close()
+
+    @app.post("/inventory/remove", dependencies=[Depends(require_admin)])
+    def inventory_remove(payload: dict):
+        entries = [e for e in payload.get("entries") or [] if isinstance(e, str)]
+        con = db.connect()
+        try:
+            con.executemany("DELETE FROM inventory WHERE techno=?", [(e,) for e in entries])
+            con.commit()
+            return {"removed": len(entries), "inventory_size": len(scheduler.watch_list(con))}
+        finally:
+            con.close()
+
+    @app.post("/inventory/version", dependencies=[Depends(require_admin)])
+    def inventory_version(payload: dict):
+        """Declare (ou efface) la version installee d'une entree."""
+        con = db.connect()
+        try:
+            cur = con.execute("UPDATE inventory SET version=? WHERE techno=?",
+                              (_text(payload, "version", 60) or None, _text(payload, "entry", 300)))
+            con.commit()
+            if not cur.rowcount:
+                raise HTTPException(status_code=404, detail="entrée inconnue")
+            return {"ok": True}
+        finally:
+            con.close()
+
+    @app.post("/inventory/convert", dependencies=[Depends(require_admin)])
+    def inventory_convert():
+        """Remplace les editeurs coches par l'ancienne version par les familles visees.
+
+        Avant, cocher PHP ecrivait 72 editeurs entiers. Une famille nommee est
+        reconnue quand tous ses editeurs sont dans l'inventaire.
+        """
+        con = db.connect()
+        try:
+            raw = {row["techno"] for row in con.execute("SELECT techno FROM inventory")
+                   if ":" not in row["techno"]}
+            found = {key: bucket for key, bucket in _family_payload(con)["buckets"].items()
+                     if not key.startswith("vendor:") and set(bucket["vendors"]) <= raw}
+            replaced = {vendor for bucket in found.values() for vendor in bucket["vendors"]}
+            for key in found:
+                _watch(con, "family:" + key)
+            con.executemany("DELETE FROM inventory WHERE techno=?", [(v,) for v in replaced])
+            con.commit()
+            return {"families": sorted(b["label"] for b in found.values()), "replaced": len(replaced),
+                    "kept": len(raw - replaced)}
         finally:
             con.close()
 
@@ -221,10 +383,10 @@ def create_app():
         con = db.connect()
         try:
             payload = _family_payload(con)
+            watched = {r["techno"] for r in con.execute("SELECT techno FROM inventory")}
         finally:
             con.close()
 
-        watched = payload["watched"]
         needle = q.strip().lower()
         items = []
         for bucket in payload["buckets"].values():
@@ -235,7 +397,7 @@ def create_app():
                 "key": bucket["key"], "label": bucket["label"],
                 "category": bucket["category"], "count": bucket["count"],
                 "vendors": bucket["vendors"][:12],
-                "watched": any(v in watched for v in bucket["vendors"]),
+                "watched": "family:" + bucket["key"] in watched,
             })
         items.sort(key=lambda f: (-f["count"], f["label"]))
         counts: dict[str, int] = {}
@@ -247,7 +409,11 @@ def create_app():
 
     @app.post("/families/{key:path}", dependencies=[Depends(require_admin)])
     def toggle_family(key: str, payload: dict):
-        """Coche ou decoche une famille : ecrit tous ses vendors dans l'inventaire."""
+        """Coche ou decoche une famille.
+
+        L'inventaire retient la famille, pas ses editeurs : cocher Office
+        surveillait tout Microsoft, et le decocher coupait aussi Windows.
+        """
         watch = bool(payload.get("watch", True))
         con = db.connect()
         try:
@@ -255,17 +421,14 @@ def create_app():
             bucket = buckets.get(key)
             if bucket is None:
                 raise HTTPException(status_code=404, detail="famille inconnue")
-            vendors = bucket["vendors"]
             if watch:
-                con.executemany(
-                    "INSERT OR IGNORE INTO inventory (techno, added_at) VALUES (?, datetime('now'))",
-                    [(v,) for v in vendors])
+                _watch(con, "family:" + key)
             else:
-                con.executemany("DELETE FROM inventory WHERE techno = ?", [(v,) for v in vendors])
+                con.execute("DELETE FROM inventory WHERE techno=?", ("family:" + key,))
             con.commit()
             saved = con.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
             return {"ok": True, "family": key, "watched": watch,
-                    "vendors": vendors, "saved": saved}
+                    "vendors": bucket["vendors"], "saved": saved}
         finally:
             con.close()
 
@@ -282,7 +445,7 @@ def create_app():
     def channels_set(key: str, payload: dict):
         con = db.connect()
         try:
-            webhook = (payload.get("webhook") or "").strip()
+            webhook = _text(payload, "webhook", 2000)
             if not webhook:
                 raise HTTPException(status_code=400, detail="webhook vide")
             if not webhook.startswith("https://"):
@@ -292,7 +455,7 @@ def create_app():
             channels.apply_to_config(con)
             return {"ok": True, "key": key, "linked": True}
         except ValueError as exc:
-            raise HTTPException(status_code=404, detail=str(exc))
+            raise HTTPException(status_code=400, detail=str(exc))
         finally:
             con.close()
 
@@ -312,29 +475,30 @@ def create_app():
 
         if key not in ("teams", "slack", "discord", "mail"):
             raise HTTPException(status_code=404, detail="canal inconnu")
+        gateway = build_gateway([key])
+        if gateway.notifiers[0].name != key:
+            # Le repli dryrun repondrait « envoye » alors que rien n'est parti.
+            raise HTTPException(status_code=400, detail="canal non configuré")
         sample = AlertGroup(techno="gardiave", priority="P1", window_date=util.today_iso(),
                             cves=[{"id": "CVE-0000-0000", "title": "Message de test du canal %s" % key,
                                    "cvss": 9.0, "epss": 0.5, "reasons": ["test"],
                                    "fixed_versions": ["1.0.1"]}])
-        receipts = build_gateway([key]).send([sample])
+        receipts = gateway.send([sample])
         return {"key": key, "receipts": [r.to_dict() for r in receipts]}
 
     # ---- cycle : frequence et lancement manuel ---------------------------
     @app.get("/cycle")
     def cycle_status():
-        import threading
-
         con = db.connect()
         try:
-            current = channels.get_schedule(con)
             last = con.execute("SELECT started_at, stats FROM runs ORDER BY id DESC LIMIT 1").fetchone()
-            import json as _json
             return {
-                "schedule": current,
+                "schedule": channels.get_schedule(con),
                 "schedules": [{"key": k, "label": label, "minutes": m}
                               for k, label, m in channels.SCHEDULES],
-                "running": _CYCLE_LOCK.locked(),
-                "last_run": dict(last) | {"stats": _json.loads(last["stats"] or "{}")} if last else None,
+                "running": scheduler.CYCLE_LOCK.locked(),
+                "sources": incremental.source_states(con),
+                "last_run": dict(last) | {"stats": json.loads(last["stats"] or "{}")} if last else None,
             }
         finally:
             con.close()
@@ -343,7 +507,7 @@ def create_app():
     def cycle_set_schedule(payload: dict):
         con = db.connect()
         try:
-            key = channels.set_schedule(con, (payload.get("schedule") or "").strip())
+            key = channels.set_schedule(con, _text(payload, "schedule"))
             rescheduled = scheduler.reschedule(key)
             return {"ok": True, "schedule": key, "rescheduled": rescheduled}
         except ValueError as exc:
@@ -351,33 +515,44 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/cycle/run", dependencies=[Depends(require_admin)])
+    @app.post("/cycle/run", dependencies=[Depends(require_member)])
     def cycle_run(background: bool = True):
         """Lance un cycle tout de suite, sans attendre le prochain creneau."""
-        if _CYCLE_LOCK.locked():
+        if not (scheduler.start_now() if background else scheduler.run_now()):
             raise HTTPException(status_code=409, detail="un cycle est déjà en cours")
+        return {"started": True, "background": background}
 
-        def _work():
-            con = db.connect()
-            try:
-                technos = scheduler.watch_list(con)
-                pipeline.run_cycle(con, technos, dry_run=config.DRY_RUN,
-                                   refresh_sources=config.REFRESH_SOURCES)
-            except Exception:  # noqa: BLE001
-                logging.getLogger("gardiave.api").exception("cycle manuel en echec")
-            finally:
-                con.close()
+    # ---- reglages --------------------------------------------------------
+    @app.get("/settings")
+    def settings_get():
+        return {"values": settings.current()}
 
-        if background:
-            threading.Thread(target=lambda: (_CYCLE_LOCK.acquire(), _work(),
-                                             _CYCLE_LOCK.release()), daemon=True).start()
-            return {"started": True, "background": True}
-        _CYCLE_LOCK.acquire()
+    @app.put("/settings", dependencies=[Depends(require_admin)])
+    def settings_put(payload: dict):
+        con = db.connect()
         try:
-            _work()
+            values = settings.save(con, payload)
+            scheduler.reschedule(channels.get_schedule(con))
+            return {"values": values}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         finally:
-            _CYCLE_LOCK.release()
-        return {"started": True, "background": False}
+            con.close()
+
+    @app.post("/settings/preview", dependencies=[Depends(require_member)])
+    def settings_preview(payload: dict):
+        """Combien d'alertes ces seuils auraient donnees sur la fenetre de nouveaute."""
+        con = db.connect()
+        try:
+            wanted = settings.clean({k: v for k, v in payload.items() if k in settings.LIMITS})
+            technos = pipeline.resolve_technos(con, scheduler.watch_list(con))
+            rows = [a for a in pipeline.evaluate(con, technos, enrich=False, limits=wanted) if pipeline.is_new(a)]
+            return {p: sum(1 for a in rows if a["priority"] == p) for p in ("P0", "P1")} | {
+                "days": round(config.NEW_WINDOW_HOURS / 24)}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        finally:
+            con.close()
 
     # ---- suivi d'etat des alertes ----------------------------------------
     @app.get("/tracking")
@@ -392,48 +567,54 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/alerts/{cve_id}/status", dependencies=[Depends(require_admin)])
-    def alert_set_status(cve_id: str, payload: dict, x_admin_token: str | None = Header(default=None)):
+    @app.post("/alerts/status")
+    def alerts_set_status(payload: dict, user: dict = Depends(require_member)):
+        """Change le statut d'une ou plusieurs alertes (une vague se traite d'un geste)."""
+        ids = [c.upper() for c in payload.get("cve_ids") or [] if isinstance(c, str)]
+        status, note = _text(payload, "status"), _text(payload, "note", 1000)
+        if not ids:
+            raise HTTPException(status_code=400, detail="aucune alerte indiquée")
+        if status == "ignoree" and not note:
+            raise HTTPException(status_code=400, detail="un motif est requis pour ignorer une alerte")
         con = db.connect()
         try:
-            try:
-                return tracking.set_status(con, cve_id.upper(),
-                                           (payload.get("status") or "").strip(),
-                                           by=payload.get("by") or "admin",
-                                           note=payload.get("note") or "")
-            except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc))
+            for cve_id in ids:
+                if con.execute("SELECT 1 FROM alerts WHERE cve_id=?", (cve_id,)).fetchone() is None:
+                    raise HTTPException(status_code=404, detail="alerte inconnue : %s" % cve_id)
+            return {"items": [tracking.set_status(con, c, status, by=user["name"], note=note) for c in ids]}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
         finally:
             con.close()
+
+    @app.post("/alerts/{cve_id}/status")
+    def alert_set_status(cve_id: str, payload: dict, user: dict = Depends(require_member)):
+        return alerts_set_status({**payload, "cve_ids": [cve_id]}, user)["items"][0]
 
     # ---- detection d'inventaire ------------------------------------------
     @app.post("/inventory/detect", dependencies=[Depends(require_admin)])
     def inventory_detect(payload: dict):
         """Analyse un manifeste colle (requirements.txt, package.json...) et
-        propose les familles a cocher, sans rien ecrire."""
-        content = payload.get("content") or ""
-        filename = payload.get("filename") or "requirements.txt"
-        if not content.strip():
+        propose ce qui peut etre surveille, sans rien ecrire."""
+        content = _text(payload, "content", 2_000_000)
+        filename = _text(payload, "filename") or "requirements.txt"
+        if not content:
             raise HTTPException(status_code=400, detail="contenu vide")
-        found = detect.detect(filename, content)
-        families = detect.to_families(found["packages"])
-        return {**found, "families": families, "family_count": len(families)}
+        return {**detect.detect(filename, content), "items": detect.watchable(filename, content)}
 
     @app.post("/inventory/import", dependencies=[Depends(require_admin)])
     def inventory_import(payload: dict):
-        """Coche d'un coup les familles detectees dans un manifeste."""
-        content = payload.get("content") or ""
-        filename = payload.get("filename") or "requirements.txt"
-        found = detect.detect(filename, content)
-        families = detect.to_families(found["packages"])
+        """Ajoute au perimetre tout ce qu'un manifeste permet de surveiller."""
+        content = _text(payload, "content", 2_000_000)
+        filename = _text(payload, "filename") or "requirements.txt"
+        items = [i for i in detect.watchable(filename, content) if i["entry"]]
         con = db.connect()
         try:
-            con.executemany(
-                "INSERT OR IGNORE INTO inventory (techno, added_at) VALUES (?, datetime('now'))",
-                [(f,) for f in families])
+            for item in items:
+                _watch(con, item["entry"], None if item["kind"] == "package" else item["version"])
             con.commit()
-            total = con.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
-            return {"imported": len(families), "families": families, "inventory_size": total}
+            return {"imported": len(items), "entries": [i["entry"] for i in items],
+                    "inventory_size": len(scheduler.watch_list(con))}
         finally:
             con.close()
 
@@ -442,7 +623,8 @@ def create_app():
     def advisories_list(limit: int = Query(50, ge=1, le=500)):
         con = db.connect()
         try:
-            return {"items": advisories.recent(con, limit)}
+            technos = pipeline.resolve_technos(con, scheduler.watch_list(con))
+            return {"items": advisories.in_scope(advisories.recent(con, limit), technos)}
         finally:
             con.close()
 
@@ -479,19 +661,28 @@ def create_app():
 
     # ---- alertes ---------------------------------------------------------
     @app.get("/alerts")
-    def alerts(priority: str = "", grouped: bool = False,
+    def alerts(priority: str = "", status: str = "", grouped: bool = False,
                limit: int = Query(50, ge=1, le=500), offset: int = 0):
+        """`status` : `open` (nouvelle, en cours), `closed` (patchee, ignoree), ou rien."""
         con = db.connect()
         try:
-            where, params = "", []
+            clauses, params = [], []
             if priority:
-                where = "WHERE a.priority = ?"
-                params = [priority.upper()]
+                clauses.append("a.priority = ?")
+                params.append(priority.upper())
+            if status in ("open", "closed"):
+                clauses.append("COALESCE(s.status, 'nouvelle') %s ('patchee', 'ignoree')"
+                               % ("IN" if status == "closed" else "NOT IN"))
+            where = "WHERE " + " AND ".join(clauses) if clauses else ""
+            base = (" FROM alerts a LEFT JOIN cves c ON c.id = a.cve_id"
+                    " LEFT JOIN alert_states s ON s.cve_id = a.cve_id " + where)
+            total = con.execute("SELECT COUNT(*)" + base, params).fetchone()[0]
             rows = con.execute(
                 "SELECT a.id, a.cve_id, a.priority, a.reasons, a.technos, a.created_at, a.notified,"
-                " c.title, c.cvss, c.epss, c.published, c.affected_json FROM alerts a"
-                " LEFT JOIN cves c ON c.id = a.cve_id " + where +
-                " ORDER BY a.priority, c.cvss DESC LIMIT ? OFFSET ?", params + [limit, offset]).fetchall()
+                " a.escalated_at, c.title, c.cvss, c.epss, c.kev, c.published, c.affected_json,"
+                " COALESCE(s.status, 'nouvelle') AS status, s.note, s.updated_by, s.updated_at" + base +
+                " ORDER BY a.priority, COALESCE(c.published, a.created_at) DESC, c.cvss DESC"
+                " LIMIT ? OFFSET ?", params + [limit, offset]).fetchall()
             items = []
             for row in rows:
                 item = dict(row)
@@ -499,10 +690,10 @@ def create_app():
                 item["technos"] = json.loads(item["technos"] or "[]")
                 items.append(item)
             if grouped:
-                from .pipeline import group_by_techno
-                groups = group_by_techno(items)
-                return {"groups": [g.to_dict() for g in groups], "items": items}
-            return {"items": items}
+                technos = pipeline.resolve_technos(con, scheduler.watch_list(con))
+                groups = pipeline.group_by_techno(items, technos=technos)
+                return {"groups": [g.to_dict() for g in groups], "items": items, "total": total}
+            return {"items": items, "total": total}
         finally:
             con.close()
 
@@ -531,6 +722,22 @@ def create_app():
             item["products"] = [dict(p) for p in con.execute(
                 "SELECT vendor_n, product_n, source FROM cve_products WHERE cve_id = ?",
                 (cve_id.upper(),))]
+            alert = con.execute(
+                "SELECT a.priority, a.reasons, a.technos, a.created_at, a.escalated_at, "
+                "COALESCE(s.status, 'nouvelle') AS status, s.note, s.updated_by, s.updated_at "
+                "FROM alerts a LEFT JOIN alert_states s ON s.cve_id = a.cve_id WHERE a.cve_id = ?",
+                (cve_id.upper(),)).fetchone()
+            item["alert"] = None
+            if alert:
+                known = {t["label"]: t for t in pipeline.resolve_technos(con, scheduler.watch_list(con))}
+                labels = json.loads(alert["technos"] or "[]")
+                item["alert"] = {
+                    **dict(alert), "reasons": json.loads(alert["reasons"] or "[]"), "technos": labels,
+                    "fixed_versions": pipeline.fixed_versions(item),
+                    "versions": [{"techno": name, "installed": known[name]["version"],
+                                  **versions.verdict(item["affected_json"], known[name])}
+                                 for name in labels if name in known and known[name].get("version")]}
+            item["history"] = tracking.history(con, cve_id.upper())
             return item
         finally:
             con.close()
@@ -572,6 +779,10 @@ def create_app():
             le JSON brut au lieu de l'application.
             """
             return FileResponse(str(UI_DIST / "index.html"))
+
+        for prefix in UI_PATHS:
+            app.add_api_route(prefix, index, include_in_schema=False)
+            app.add_api_route(prefix + "/{tab}", index, include_in_schema=False)
     else:
         @app.get("/")
         def index_placeholder():

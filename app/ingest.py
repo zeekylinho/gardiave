@@ -55,7 +55,11 @@ def load_nvd_feed(path):
 
 
 def _nvd_products(cve_obj):
-    """Couples (vendor, product) des configurations CPE vulnerables (part = a)."""
+    """Couples (vendor, product) des configurations CPE vulnerables.
+
+    Applications (`a`), systemes (`o`) et materiel (`h`) : FortiOS, Cisco IOS XE ou
+    Windows Server sont des CPE `o`, c'est le coeur d'un parc d'infrastructure.
+    """
     out = []
     for cfg in cve_obj.get("configurations", []) or []:
         for node in cfg.get("nodes", []) or []:
@@ -63,7 +67,7 @@ def _nvd_products(cve_obj):
                 if not match.get("vulnerable"):
                     continue
                 parsed = util.parse_cpe(match.get("criteria", ""))
-                if parsed and parsed[0] == "a":
+                if parsed and parsed[0] in ("a", "o", "h"):
                     out.append((parsed[1], parsed[2]))
     return out
 
@@ -88,30 +92,35 @@ def _has_versions_nvd(cve_obj):
 
 
 def ingest_nvd(con, path, year=None, limit=None):
-    """Charge un feed annuel NVD (gz ou json). Idempotent : upsert par CVE."""
+    """Charge un feed NVD, annuel ou recent (gz ou json). Idempotent : upsert par CVE.
+
+    Une CVE que NVD n'a pas modifiee depuis le dernier passage est laissee telle
+    quelle. Une CVE modifiee repasse par l'enrichissement CVE v5.
+    """
     label = "NVD %s" % (year or Path(path).name)
     _log("ingestion %s" % label)
     payload = load_nvd_feed(path)
-    vulns = payload.get("vulnerabilities", [])
+    known = {row[0]: row[1] for row in con.execute("SELECT id, nvd_modified FROM cves")}
     count = 0
-    for wrapper in vulns:
+    for wrapper in payload.get("vulnerabilities", []):
         cve_obj = wrapper.get("cve", {})
         cve_id = cve_obj.get("id")
         if not cve_id or cve_obj.get("vulnStatus") == "Rejected":
             continue
-        score, version, severity = _pick_cvss(cve_obj.get("metrics"))
-        descriptions = {d.get("lang"): d.get("value") for d in cve_obj.get("descriptions", []) or []}
-        db.upsert_cve(con, {
-            "id": cve_id, "title": None, "description": descriptions.get("en"),
-            "published": cve_obj.get("published"), "last_modified": cve_obj.get("lastModified"),
-            "cvss": score, "cvss_version": version, "severity": severity,
-            "epss": None, "epss_date": None, "kev": 0, "kev_date": None, "kev_ransomware": None,
-            "vendor_cna": 0, "has_versions": 1 if _has_versions_nvd(cve_obj) else 0,
-            "affected_json": None, "enriched": 0,
-        })
-        products = _nvd_products(cve_obj) + _nvd_affected_products(cve_obj)
-        db.add_products(con, cve_id, products, "nvd")
         count += 1
+        # Toujours rejoue : une base d'avant la prise en compte des CPE `o` les rattrape.
+        db.add_products(con, cve_id, _nvd_products(cve_obj) + _nvd_affected_products(cve_obj), "nvd")
+        modified = cve_obj.get("lastModified")
+        if known.get(cve_id) is None or known[cve_id] != modified:
+            score, version, severity = _pick_cvss(cve_obj.get("metrics"))
+            descriptions = {d.get("lang"): d.get("value") for d in cve_obj.get("descriptions", []) or []}
+            db.upsert_cve(con, {
+                "id": cve_id, "description": descriptions.get("en"),
+                "published": cve_obj.get("published"), "last_modified": modified,
+                "cvss": score, "cvss_version": version, "severity": severity,
+                "has_versions": 1 if _has_versions_nvd(cve_obj) else None,
+                "enriched": 0, "nvd_modified": modified,
+            })
         if count % 20000 == 0:
             con.commit()
             _log("  %s CVE traitees" % count)
@@ -129,16 +138,14 @@ def ingest_kev(con, path):
         cve_id = entry.get("cveID")
         if not cve_id:
             continue
-        db.upsert_cve(con, {
-            "id": cve_id, "title": entry.get("vulnerabilityName"),
-            "description": entry.get("shortDescription"),
-            "published": None, "last_modified": None,
-            "cvss": None, "cvss_version": None, "severity": None,
-            "epss": None, "epss_date": None,
-            "kev": 1, "kev_date": entry.get("dateAdded"),
-            "kev_ransomware": entry.get("knownRansomwareCampaignUse"),
-            "vendor_cna": 0, "has_versions": 0, "affected_json": None, "enriched": 0,
-        })
+        # Le KEV ne connait ni CVSS ni date de publication : il complete, il n'ecrase pas.
+        con.execute(
+            "INSERT INTO cves (id, title, description, kev, kev_date, kev_ransomware) VALUES (?,?,?,1,?,?) "
+            "ON CONFLICT(id) DO UPDATE SET kev=1, kev_date=excluded.kev_date, "
+            "kev_ransomware=excluded.kev_ransomware, title=COALESCE(title, excluded.title), "
+            "description=COALESCE(description, excluded.description)",
+            (cve_id, entry.get("vulnerabilityName"), entry.get("shortDescription"),
+             entry.get("dateAdded"), entry.get("knownRansomwareCampaignUse")))
         db.add_products(con, cve_id, [(entry.get("vendorProject"), entry.get("product"))], "kev")
     con.commit()
     _log("KEV : %s entrees" % len(entries))
@@ -173,7 +180,10 @@ def ingest_epss_bulk(con, path):
             except ValueError:
                 continue
             seen += 1
-            cur = con.execute("UPDATE cves SET epss=?, epss_date=? WHERE id=?", (score, score_date, parts[0]))
+            cur = con.execute(
+                "UPDATE cves SET epss_p0_date = CASE WHEN epss < ? AND ? >= ? THEN ? ELSE epss_p0_date END, "
+                "epss=?, epss_date=? WHERE id=?",
+                (config.EPSS_P0, score, config.EPSS_P0, util.today_iso(), score, score_date, parts[0]))
             updated += cur.rowcount
             if seen % 50000 == 0:
                 con.commit()
@@ -199,6 +209,16 @@ def update_epss_api(con, cve_ids, chunk=50):
     return updated
 
 
+# Emetteurs de CVE qui ne sont pas l'editeur du produit : leur avis ne vaut pas un
+# « advisory editeur » et ne doit donc pas suffire a declencher une P0.
+THIRD_PARTY_CNAS = {
+    "mitre", "nvd", "cve", "vuldb", "cisa-adp", "cisa-ics", "cisa-cg", "icscert", "certcc",
+    "github_m", "patchstack", "wordfence", "wpscan", "vulncheck", "hackerone", "zdi", "snyk",
+    "tenable", "talos", "jpcert", "twcert", "incibe", "cert-pl", "certvde", "krcert", "fluid attacks",
+    "huntr_ai", "@huntrdev", "bugcrowd", "synack", "trellix", "flexera",
+}
+
+
 def enrich_cve5(con, cve_id):
     """Complete une CVE via l API CVE v5 : titre, CVSS CNA, versions affectees, produits."""
     payload = util.http_get_json(config.CVE_API_URL.format(cve=cve_id))
@@ -212,18 +232,18 @@ def enrich_cve5(con, cve_id):
         vendor, product = entry.get("vendor"), entry.get("product")
         if vendor and product:
             affected.append({"vendor": vendor, "product": product,
+                             "defaultStatus": entry.get("defaultStatus"),
                              "versions": entry.get("versions", [])})
             for ver in entry.get("versions", []) or []:
                 if ver.get("status") == "affected":
                     has_versions = True
     short_name = meta.get("assignerShortName") or ""
-    internal = {"mitre", "nvd", "cve", "vuldb", "cisa-adp", "cisa-ics"}
     con.execute(
         "UPDATE cves SET title=COALESCE(?, title), cvss=COALESCE(?, cvss), cvss_version=COALESCE(?, cvss_version),"
         " severity=COALESCE(?, severity), has_versions=?, vendor_cna=?, affected_json=?, enriched=1,"
         " last_modified=COALESCE(?, last_modified), published=COALESCE(published, ?) WHERE id=?",
         (cna.get("title"), score, version, severity, 1 if has_versions else 0,
-         0 if short_name.lower() in internal or not short_name else 1,
+         0 if short_name.lower() in THIRD_PARTY_CNAS or not short_name else 1,
          json.dumps(affected, ensure_ascii=False), meta.get("dateUpdated"), meta.get("datePublished"), cve_id))
     con.commit()
     db.add_products(con, cve_id, [(a["vendor"], a["product"]) for a in affected], "cve5")
@@ -234,6 +254,20 @@ def enrich_cve5(con, cve_id):
 def prettify(key):
     """teamviewer_quick_support -> Teamviewer Quick Support (affichage seulement)."""
     return " ".join(part.capitalize() for part in key.split("_") if part)
+
+
+def extend_catalog(con):
+    """Ajoute au catalogue les couples apparus depuis sa derniere construction."""
+    rows = con.execute(
+        "SELECT p.vendor_n, p.product_n, GROUP_CONCAT(DISTINCT p.source) FROM cve_products p "
+        "LEFT JOIN technos t ON t.vendor_n = p.vendor_n AND t.product_n = p.product_n "
+        "WHERE t.id IS NULL GROUP BY p.vendor_n, p.product_n").fetchall()
+    con.executemany(
+        "INSERT OR IGNORE INTO technos (vendor, product, cpe, sources, vendor_n, product_n) "
+        "VALUES (?,?,?,?,?,?)",
+        [(prettify(v), prettify(p), None, s, v, p) for v, p, s in rows])
+    con.commit()
+    return len(rows)
 
 
 def build_catalog(con):

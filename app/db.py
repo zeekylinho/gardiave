@@ -59,9 +59,45 @@ CREATE TABLE IF NOT EXISTS runs (
   finished_at TEXT,
   stats TEXT
 );
+-- Une ligne = une entree surveillee : `family:php`, `vendor`, `vendor:product`
+-- ou un paquet `npm:lodash@4.17.15`. `version` est facultative.
 CREATE TABLE IF NOT EXISTS inventory (
   techno TEXT PRIMARY KEY,
   added_at TEXT
+);
+-- Un envoi reussi par (CVE, priorite, canal). C'est ce qui permet de relancer
+-- le seul canal en panne, et de renvoyer une alerte qui passe de P1 a P0.
+CREATE TABLE IF NOT EXISTS deliveries (
+  cve_id TEXT NOT NULL,
+  priority TEXT NOT NULL,
+  channel TEXT NOT NULL,
+  sent_at TEXT NOT NULL,
+  PRIMARY KEY (cve_id, priority, channel)
+);
+-- Etat de chaque source : une source en panne doit se voir.
+CREATE TABLE IF NOT EXISTS sources (
+  name TEXT PRIMARY KEY,
+  last_ok TEXT,
+  last_try TEXT,
+  items INTEGER,
+  error TEXT
+);
+-- Journal des decisions prises sur une alerte (qui, quand, pourquoi).
+CREATE TABLE IF NOT EXISTS alert_events (
+  id INTEGER PRIMARY KEY,
+  cve_id TEXT NOT NULL,
+  at TEXT NOT NULL,
+  by TEXT,
+  action TEXT NOT NULL,
+  note TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_events_cve ON alert_events(cve_id);
+-- Sessions de l'interface. Seule l'empreinte du jeton est stockee.
+CREATE TABLE IF NOT EXISTS sessions (
+  token_hash TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  role TEXT NOT NULL,
+  expires_at TEXT NOT NULL
 );
 -- Configuration persistee (cle/valeur) : frequence du cycle, canaux, seuils.
 CREATE TABLE IF NOT EXISTS settings (
@@ -112,6 +148,13 @@ CREATE TABLE IF NOT EXISTS advisories (
 MIGRATIONS = [
     ("alerts", "status", "TEXT DEFAULT 'nouvelle'"),
     ("alerts", "techno_key", "TEXT"),
+    ("alerts", "escalated_at", "TEXT"),
+    ("inventory", "version", "TEXT"),
+    # Date de modification cote NVD : dit si une CVE a bouge depuis le dernier
+    # passage. `last_modified` ne suffit pas, l'enrichissement CVE v5 l'ecrase.
+    ("cves", "nvd_modified", "TEXT"),
+    # Jour ou l'EPSS a franchi le seuil P0 : une vieille CVE redevient d'actualite.
+    ("cves", "epss_p0_date", "TEXT"),
 ]
 
 
@@ -152,16 +195,24 @@ def get_settings(con, keys):
     return {row["key"]: row["value"] for row in rows}
 
 
+CVE_COLUMNS = ["id", "title", "description", "published", "last_modified", "cvss", "cvss_version",
+               "severity", "epss", "epss_date", "kev", "kev_date", "kev_ransomware", "vendor_cna",
+               "has_versions", "affected_json", "enriched", "nvd_modified"]
+
+
 def upsert_cve(con, cve):
-    """cve : dict deja normalise par les ingesteurs (cles = colonnes cves)."""
-    cols = ["id", "title", "description", "published", "last_modified", "cvss", "cvss_version",
-            "severity", "epss", "epss_date", "kev", "kev_date", "kev_ransomware", "vendor_cna",
-            "has_versions", "affected_json", "enriched"]
-    values = [cve.get(c) for c in cols]
-    placeholders = ",".join("?" for _ in cols)
-    assignments = ",".join("%s=excluded.%s" % (c, c) for c in cols[1:])
-    con.execute("INSERT INTO cves (%s) VALUES (%s) ON CONFLICT(id) DO UPDATE SET %s"
-                % (",".join(cols), placeholders, assignments), values)
+    """cve : dict normalise par les ingesteurs (cles = colonnes cves).
+
+    Chaque source n'ecrit que ce qu'elle connait : une cle absente ou a None ne
+    touche jamais la valeur en base. Sans ca, le feed NVD effacait le KEV et
+    l'EPSS poses par les autres sources.
+    """
+    cols = [c for c in CVE_COLUMNS if c == "id" or cve.get(c) is not None]
+    updates = ",".join("%s=excluded.%s" % (c, c) for c in cols[1:])
+    con.execute("INSERT INTO cves (%s) VALUES (%s) ON CONFLICT(id) DO %s"
+                % (",".join(cols), ",".join("?" for _ in cols),
+                   "UPDATE SET " + updates if updates else "NOTHING"),
+                [cve[c] for c in cols])
 
 
 def add_products(con, cve_id, products, source):
@@ -175,3 +226,15 @@ def add_products(con, cve_id, products, source):
         seen.add((vn, pn))
         con.execute("INSERT OR IGNORE INTO cve_products (cve_id, vendor_n, product_n, source) VALUES (?,?,?,?)",
                     (cve_id, vn, pn, source))
+
+
+def set_source(con, name, items=None, error=None):
+    """Note le resultat d'une collecte. Un echec garde la date du dernier succes."""
+    from .util import iso, now_utc
+    now = iso(now_utc())
+    con.execute(
+        "INSERT INTO sources (name, last_ok, last_try, items, error) VALUES (?,?,?,?,?) "
+        "ON CONFLICT(name) DO UPDATE SET last_ok=COALESCE(excluded.last_ok, last_ok), "
+        "last_try=excluded.last_try, items=COALESCE(excluded.items, items), error=excluded.error",
+        (name, None if error else now, now, items, error))
+    con.commit()

@@ -4,9 +4,8 @@ Avant, un canal se configurait uniquement par variable d'environnement, donc un
 redemarrage pour chaque essai. Maintenant l'UI peut lier un webhook, le tester,
 le desactiver, sans toucher au conteneur.
 
-Les webhooks sont des secrets : ils sont chiffres au repos avec une cle derivee
-de ADMIN_PASSWORD (PBKDF2 + Fernet si cryptography est disponible, sinon
-obscurcis avec un HMAC et marques comme non chiffres).
+Les webhooks sont des secrets : ils sont chiffres au repos (PBKDF2 + Fernet) avec
+une cle derivee de SECRET_KEY, ou de ADMIN_PASSWORD si elle est vide.
 """
 from __future__ import annotations
 
@@ -27,7 +26,7 @@ CHANNELS = [
     {"key": "discord", "label": "Discord", "kind": "webhook",
      "hint": "Paramètres du salon > Intégrations > Webhooks > Nouveau webhook"},
     {"key": "mail", "label": "E-mail", "kind": "smtp",
-     "hint": "SMTP : hôte, port, expéditeur, destinataire"},
+     "hint": "Relais SMTP, expéditeur et destinataire"},
 ]
 
 SETTING_KEYS = {
@@ -39,15 +38,16 @@ SETTING_KEYS = {
 }
 
 
-def _fernet():
-    """Retourne un Fernet derive de ADMIN_PASSWORD, ou None si indisponible."""
+def _fernet(secret: str | None = None):
+    """Retourne un Fernet derive de la cle, ou None si indisponible."""
     try:
         from cryptography.fernet import Fernet
     except Exception:  # noqa: BLE001
         return None
-    if not config.ADMIN_PASSWORD:
+    secret = secret or config.SECRET_KEY or config.ADMIN_PASSWORD
+    if not secret:
         return None
-    digest = hashlib.pbkdf2_hmac("sha256", config.ADMIN_PASSWORD.encode(),
+    digest = hashlib.pbkdf2_hmac("sha256", secret.encode(),
                                  b"gardiave-settings-v1", 200_000)
     return Fernet(base64.urlsafe_b64encode(digest))
 
@@ -76,34 +76,43 @@ def unseal(stored: str) -> str:
     if stored.startswith("unsealed:"):
         return ""
     if stored.startswith("fernet:"):
-        fernet = _fernet()
-        if fernet is None:
-            return ""
-        try:
-            return fernet.decrypt(stored[len("fernet:"):].encode()).decode()
-        except Exception:  # noqa: BLE001
-            log.warning("impossible de dechiffrer un webhook (mot de passe change ?)")
-            return ""
+        # Les deux cles : ajouter SECRET_KEY apres coup ne doit pas delier les canaux.
+        for secret in (config.SECRET_KEY, config.ADMIN_PASSWORD):
+            fernet = _fernet(secret) if secret else None
+            if fernet is None:
+                continue
+            try:
+                return fernet.decrypt(stored[len("fernet:"):].encode()).decode()
+            except Exception:  # noqa: BLE001
+                continue
+        log.warning("impossible de dechiffrer un secret (mot de passe change ?)")
+        return ""
     return stored  # valeur posee a la main, non chiffree
 
 
 def channel_status(con) -> list[dict]:
-    """Etat de chaque canal : lie ou non, et depuis quelle source."""
+    """Etat de chaque canal : lie ou non, depuis quelle source, et reellement actif."""
+    from .notify import active_channels
+
+    active = active_channels()
     out = []
     for channel in CHANNELS:
         key = channel["key"]
+        broken = False
         if key == "mail":
             linked = bool(config.SMTP_HOST and config.MAIL_TO)
-            source = "env" if linked else None
+            source = ("ui" if "mail" in config.UI_CHANNELS else "env") if linked else None
         else:
             stored = db.get_setting(con, SETTING_KEYS[key])
             linked = bool(unseal(stored) if stored else "")
             source = "ui" if stored else None
+            broken = bool(stored) and not linked  # enregistre, mais cle changee
             if not linked:
                 env_value = getattr(config, "%s_WEBHOOK_URL" % key.upper(), "")
                 if env_value:
                     linked, source = True, "env"
-        out.append({**channel, "linked": linked, "source": source})
+        out.append({**channel, "linked": linked, "source": source, "broken": broken,
+                    "active": linked and key in active})
     return out
 
 
@@ -121,9 +130,12 @@ def clear_channel(con, key: str) -> None:
     """
     if key == "mail":
         db.set_setting(con, SETTING_KEYS["mail_to"], "")
+        db.set_setting(con, "config.MAIL_TO", "")
         config.MAIL_TO = ""
+        config.UI_CHANNELS.discard("mail")
         return
     db.set_setting(con, SETTING_KEYS[key], "")
+    config.UI_CHANNELS.discard(key)
     if key in ("teams", "slack", "discord"):
         setattr(config, "%s_WEBHOOK_URL" % key.upper(), "")
 
@@ -140,6 +152,7 @@ def apply_to_config(con) -> None:
         value = unseal(stored) if stored else ""
         if value:
             setattr(config, "%s_WEBHOOK_URL" % key.upper(), value)
+            config.UI_CHANNELS.add(key)
     mail_to = db.get_setting(con, SETTING_KEYS["mail_to"]) or ""
     if mail_to:
         config.MAIL_TO = mail_to

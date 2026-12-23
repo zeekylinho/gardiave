@@ -33,6 +33,9 @@ ECOSYSTEMS = {
     "rubygems": "RubyGems",
 }
 
+# Paquets sans reponse au dernier passage : le cycle les remonte dans l'etat des sources.
+FAILED: list[str] = []
+
 SEVERITY_TO_CVSS = {"CRITICAL": 9.5, "HIGH": 8.0, "MODERATE": 5.5, "MEDIUM": 5.5, "LOW": 3.0}
 
 
@@ -72,6 +75,7 @@ def query(ecosystem: str, name: str, version: str | None = None) -> list[dict]:
         resp.raise_for_status()
     except Exception as exc:  # noqa: BLE001
         log.warning("OSV %s:%s en echec : %r", ecosystem, name, exc)
+        FAILED.append("%s:%s" % (ecosystem, name))
         return []
 
     out = []

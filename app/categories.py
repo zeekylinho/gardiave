@@ -9,6 +9,8 @@ mal range.
 """
 from __future__ import annotations
 
+from functools import lru_cache
+
 CATEGORIES = [
     ("client", "Bureautique et clients", "Navigateurs, bureautique, acces distant, visio"),
     ("langage", "Langages et runtimes", "PHP, Python, Node, Java, .NET, Ruby, Go"),
@@ -196,6 +198,7 @@ def _tokens(value: str) -> set[str]:
     return set((value or "").split("_")) | {value or ""}
 
 
+@lru_cache(maxsize=200_000)
 def classify(vendor_n: str, product_n: str) -> str:
     """Retourne la cle de categorie. 'autre' si rien ne matche.
 
