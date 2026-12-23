@@ -48,7 +48,7 @@ jobs:
         run: |
           mkdir data
           sudo chown root:root data
-          docker run -d --name g -v "$PWD/data:/app/data" -p 8080:8080 gardiave:ci
+          docker run -d --name gardiave-ci -v "$PWD/data:/app/data" -p 8080:8080 gardiave:ci
           for i in $(seq 1 20); do curl -fs http://127.0.0.1:8080/health && break; sleep 1; done
           curl -fs http://127.0.0.1:8080/health
-          test "$(docker exec g stat -c %U /proc/1)" = "gardiave"
+          test "$(docker exec gardiave-ci stat -c %U /proc/1)" = "gardiave"
