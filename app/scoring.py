@@ -62,10 +62,10 @@ def score(cve, now=None, limits=None):
     if epss is not None and float(epss) >= epss_p0:
         reasons.append("EPSS %.3f >= %.2f" % (float(epss), epss_p0))
     if cvss is not None and float(cvss) >= cvss_p0 and is_mature(cve, now):
-        reasons.append("CVSS %.1f et CVE mure (>= %dh, versions documentees)"
+        reasons.append("CVSS %.1f et CVE mûre (>= %dh, versions documentées)"
                        % (float(cvss), int(config.CVE_MATURE_HOURS)))
     if vendor_cna and cvss is not None and float(cvss) >= 9.5 and bool(get("has_versions", 0)):
-        reasons.append("advisory editeur critique (CNA editeur, CVSS %.1f)" % float(cvss))
+        reasons.append("avis critique de l'éditeur lui-même (CVSS %.1f)" % float(cvss))
 
     if reasons:
         return P0, reasons

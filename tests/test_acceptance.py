@@ -33,7 +33,7 @@ def test_teamviewer_sort_en_p0(loaded):
     assert alert["kev"] == 0, "le cas d ecole est bien hors KEV"
     assert alert["epss"] < 0.5, "EPSS seul ne suffirait pas"
     assert alert["cvss"] == 10.0
-    assert any("mure" in reason for reason in alert["reasons"])
+    assert any("mûre" in reason for reason in alert["reasons"])
 
 
 def test_vague_php_au_moins_p1(loaded):

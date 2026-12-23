@@ -679,9 +679,9 @@ def create_app():
             total = con.execute("SELECT COUNT(*)" + base, params).fetchone()[0]
             rows = con.execute(
                 "SELECT a.id, a.cve_id, a.priority, a.reasons, a.technos, a.created_at, a.notified,"
-                " a.escalated_at, c.title, c.cvss, c.epss, c.kev, c.published, c.affected_json,"
+                " a.escalated_at, c.title, c.cvss, c.epss, c.kev, c.kev_date, c.published, c.affected_json,"
                 " COALESCE(s.status, 'nouvelle') AS status, s.note, s.updated_by, s.updated_at" + base +
-                " ORDER BY a.priority, COALESCE(c.published, a.created_at) DESC, c.cvss DESC"
+                " ORDER BY a.priority, MAX(COALESCE(c.published, ''), COALESCE(c.kev_date, '')) DESC, c.cvss DESC"
                 " LIMIT ? OFFSET ?", params + [limit, offset]).fetchall()
             items = []
             for row in rows:

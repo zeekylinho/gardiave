@@ -1,10 +1,14 @@
 """Selection des CVE qui touchent une techno surveillee, scoring, alerte idempotente."""
 import json
+import re
 import sys
 
 from . import config, db, families, ingest, osv, scoring, tracking, util, versions
 
 RANK = {scoring.P0: 0, scoring.P1: 1, scoring.P2: 2}
+_GIT_HASH = re.compile(r"^[0-9a-f]{12,40}$")
+# API CVE v5 coupee : on renonce vite, sinon 300 CVE x 3 essais bloquent le cycle.
+MAX_ENRICH_FAILURES = 3
 
 
 def _log(msg):
@@ -192,6 +196,7 @@ def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, 
     alerts = []
     enriched = 0
     failed = []
+    streak = 0  # echecs d'affilee : une fiche absente (404) n'est pas une panne
     for cve_id in ids:
         row = con.execute("SELECT * FROM cves WHERE id=?", (cve_id,)).fetchone()
         if row is None:
@@ -201,13 +206,16 @@ def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, 
             continue
         if until and published and published > until:
             continue
-        if enrich and not row["enriched"] and enriched < max_enrich:
+        if enrich and not row["enriched"] and enriched < max_enrich and streak < MAX_ENRICH_FAILURES:
             try:
                 ingest.enrich_cve5(con, cve_id)
                 enriched += 1
+                streak = 0
                 util.cve5_sleep()
             except Exception as exc:  # noqa: BLE001
-                failed.append((cve_id, repr(exc)))
+                if "HTTP 404" not in str(exc):
+                    streak += 1
+                    failed.append((cve_id, repr(exc)))
             row = con.execute("SELECT * FROM cves WHERE id=?", (cve_id,)).fetchone()
         cve = _row_to_dict(row)
         priority, reasons = scoring.score(cve, now=now, limits=limits)
@@ -222,8 +230,9 @@ def evaluate(con, technos, until=None, since=None, enrich=True, max_enrich=300, 
             continue
         cve["technos"] = list(dict.fromkeys(t["label"] for t in matched))
         alerts.append(cve)
-    order = {"P0": 0, "P1": 1, "P2": 2}
-    alerts.sort(key=lambda c: (order[c["priority"]], -c["value"], c["id"]))
+    alerts.sort(key=lambda c: (RANK[c["priority"]], -c["value"], c["id"]))
+    if enriched or failed:
+        db.set_source(con, "cve5", items=enriched or None, error=failed[0][1][:300] if failed else None)
     if failed:
         _log("enrichissement en echec pour %s CVE (ex: %s)" % (len(failed), failed[0]))
     return alerts
@@ -338,8 +347,9 @@ def group_by_techno(alerts, day=None, technos=None):
     for alert in alerts:
         if alert["priority"] == scoring.P2:
             continue
-        published = util.parse_dt(alert.get("published"))
-        key_date = published.date().isoformat() if published else (day or "inconnu")
+        # Date de l'evenement : une CVE de 2024 qui entre au KEV aujourd'hui est d'aujourd'hui.
+        moments = [m for m in (util.parse_dt(alert.get("published")), util.parse_dt(alert.get("kev_date"))) if m]
+        key_date = max(moments).date().isoformat() if moments else (day or "inconnu")
         for techno in (alert.get("technos") or ["?"]):
             buckets.setdefault((techno, key_date), []).append(alert)
 
@@ -396,10 +406,12 @@ def fixed_versions(alert):
     order: list[str] = []
     for entry in affected or []:
         for version in (entry.get("versions") or []):
-            fixed = version.get("lessThan")
-            if not fixed:
+            if version.get("status") not in (None, "affected"):
+                continue  # `unaffected < 4.5` ou `unknown < 8.5.0` : une borne, pas un correctif
+            fixed = str(version.get("lessThan") or "")
+            # `*` veut dire « pas de correctif », et un hash git n'aide personne a patcher.
+            if fixed in ("", "*") or _GIT_HASH.match(fixed):
                 continue
-            fixed = str(fixed)
             counts[fixed] = counts.get(fixed, 0) + 1
             if fixed not in order:
                 order.append(fixed)

@@ -108,6 +108,24 @@ def test_le_correctif_affiche_est_celui_de_la_branche_installee(loaded):
     assert brief["fixed_versions"][0].startswith("8.3.")
 
 
+def test_les_correctifs_ecartent_les_jokers_et_les_hash_git():
+    ranges = [{"lessThan": v} for v in ("*", "08264d5bba0bdd3a79bc2984fee09286aba0c4eb", "6.1.2")]
+    assert pipeline.fixed_versions({"affected_json": json.dumps([{"versions": ranges}])}) == ["6.1.2"]
+
+
+def test_une_plage_saine_n_est_pas_un_correctif():
+    """Noyau Linux : `unaffected < 4.5` s'affichait « corrige en 4.5 »."""
+    ranges = [{"version": "4.5", "status": "affected"}, {"version": "0", "lessThan": "4.5", "status": "unaffected"},
+              {"version": "3", "lessThan": "8.5.0", "status": "unknown"}]
+    assert pipeline.fixed_versions({"affected_json": json.dumps([{"versions": ranges}])}) == []
+
+
+def test_une_vieille_cve_au_kev_porte_la_date_du_kev():
+    alert = {"id": "CVE-2024-38474", "priority": "P0", "technos": ["Apache"], "published": "2024-07-01",
+             "kev": 1, "kev_date": "2026-12-16"}
+    assert pipeline.group_by_techno([alert])[0].window_date == "2026-12-16"
+
+
 # --- import -----------------------------------------------------------------
 
 def _entries(filename, content):

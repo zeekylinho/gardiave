@@ -115,6 +115,12 @@ def source_states(con) -> list[dict]:
             state = "error" if row.get("error") else "ok"
         out.append({"name": name, "label": label, "state": state, "last_ok": row.get("last_ok"),
                     "items": row.get("items"), "error": row.get("error")})
+    # Interrogees CVE par CVE ou paquet par paquet : presentes si elles ont servi.
+    for name, label in (("cve5", "CVE v5"), ("osv", "OSV")):
+        if name in rows:
+            row = rows[name]
+            out.append({"name": name, "label": label, "state": "error" if row["error"] else "ok",
+                        "last_ok": row["last_ok"], "items": row["items"], "error": row["error"]})
     return out
 
 

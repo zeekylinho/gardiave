@@ -211,7 +211,7 @@ def test_une_source_en_panne_se_voit_et_n_arrete_pas_les_autres(ready, monkeypat
     _, stats = pipeline.run_cycle(ready, ["php"], refresh_sources=True)
     assert stats["source_errors"] == {"nvd": "NVD coupe"}
     states = {s["name"]: s["state"] for s in incremental.source_states(ready)}
-    assert states == {"nvd": "error", "kev": "ok"}
+    assert (states["nvd"], states["kev"]) == ("error", "ok")
 
 
 def test_une_source_recente_n_est_pas_retelechargee(ready, monkeypatch):
@@ -225,6 +225,16 @@ def test_une_source_trop_vieille_est_perimee(ready, monkeypatch):
     db.set_source(ready, "nvd", items=1)
     ready.execute("UPDATE sources SET last_ok=?", (util.iso(NOW - timedelta(hours=30)),))
     assert incremental.source_states(ready)[0]["state"] == "stale"
+
+
+def test_l_api_cve_coupee_ne_bloque_pas_le_cycle(ready, tmp_path, monkeypatch):
+    calls = []
+    monkeypatch.setattr(ingest, "enrich_cve5", lambda con, cve_id: calls.append(cve_id) or 1 / 0)
+    ingest.ingest_nvd(ready, _feed(tmp_path, [_cve("CVE-2026-%04d" % n) for n in range(2, 40)]))
+    alerts = pipeline.evaluate(ready, pipeline.resolve_technos(ready, ["php"]))
+    assert len(calls) == pipeline.MAX_ENRICH_FAILURES and len(alerts) == 39
+    states = {s["name"]: s["state"] for s in incremental.source_states(ready)}
+    assert states["cve5"] == "error"
 
 
 def test_un_cycle_en_echec_laisse_une_trace(ready, monkeypatch):

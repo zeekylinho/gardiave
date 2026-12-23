@@ -12,17 +12,17 @@ from __future__ import annotations
 from functools import lru_cache
 
 CATEGORIES = [
-    ("client", "Bureautique et clients", "Navigateurs, bureautique, acces distant, visio"),
+    ("client", "Bureautique et clients", "Navigateurs, bureautique, accès distant, visio"),
     ("langage", "Langages et runtimes", "PHP, Python, Node, Java, .NET, Ruby, Go"),
-    ("serveur", "Serveurs et bases", "Serveurs web, bases de donnees, conteneurs"),
-    ("systeme", "Systemes d'exploitation", "Windows, Linux, macOS, Android, iOS"),
-    ("web", "Ecosysteme web", "CMS, e-commerce, frameworks et plugins"),
-    ("reseau", "Reseau et materiel", "Pare-feu, routeurs, NAS, cameras, imprimantes"),
-    ("librairie", "Librairies et SDK", "Bibliotheques, SDK, packages"),
+    ("serveur", "Serveurs et bases", "Serveurs web, bases de données, conteneurs"),
+    ("systeme", "Systèmes d'exploitation", "Windows, Linux, macOS, Android, iOS"),
+    ("web", "Écosystème web", "CMS, e-commerce, frameworks et plugins"),
+    ("reseau", "Réseau et matériel", "Pare-feu, routeurs, NAS, caméras, imprimantes"),
+    ("librairie", "Librairies et SDK", "Bibliothèques, SDK, packages"),
     ("agent", "Agents et MCP", "Serveurs MCP, add-ins d'IA, agents"),
     ("bureautique_serveur", "Messagerie et collaboration", "Exchange, SharePoint, Teams, mail"),
-    ("industriel", "Industriel et IoT", "Automates, SCADA, materiel et objets connectes"),
-    ("autre", "Autre", "Pas encore classe automatiquement"),
+    ("industriel", "Industriel et IoT", "Automates, SCADA, matériel et objets connectés"),
+    ("autre", "Autre", "Pas encore classé automatiquement"),
 ]
 
 CATEGORY_LABELS = {key: label for key, label, _ in CATEGORIES}
