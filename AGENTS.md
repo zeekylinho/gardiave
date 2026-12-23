@@ -8,9 +8,11 @@
   - `app/ingest.py`, `app/osv.py`, `app/advisories.py`, `app/incremental.py` : entrées (KEV, EPSS, flux NVD, CVE v5, OSV, RSS éditeurs).
   - `app/families.py`, `app/categories.py` : regroupement du catalogue CPE en familles lisibles (PHP, Microsoft Office...).
   - `app/detect.py` : détection de l'inventaire depuis `requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`, CSV.
+  - `app/versions.py` : comparaison de la version installée avec les plages affectées.
+  - `app/auth.py`, `app/users.py` : sessions, rôles, comptes. `app/settings.py` : réglages modifiables dans l'interface.
   - `app/api.py` : API FastAPI (inventaire, canaux, alertes, suivi). `app/tracking.py` : états des alertes.
   - `app/notify/` : `teams.py`, `slack.py`, `discord.py`, `mail.py`.
-  - `app/cli.py` : `init`, `fetch`, `ingest`, `catalog`, `dry-run`, etc.
+  - `app/cli.py` : `setup`, `init`, `fetch`, `ingest`, `catalog`, `dry-run`, etc.
   - `app/db.py`, `app/config.py` : schéma SQLite et configuration par variable d'environnement.
   - `ui/src` : interface React/Vite. `ui/dist` est construit dans l'image Docker et reste hors git.
   - `tests/` : pytest, fixtures dans `tests/fixtures/`.
@@ -19,7 +21,7 @@
 - **Commandes utiles** :
   - `.venv/bin/python -m pytest -q` : tests.
   - `.venv/bin/python -m app.cli dry-run --technos teamviewer,php --since 2026-11-01` : passe en simulation, aucun envoi.
-  - `.venv/bin/python -m app.cli init` puis `fetch --year 2026`, `ingest --all --year 2026`, `catalog` (README.md).
+  - `.venv/bin/python -m app.cli setup` : base, téléchargements, ingestion et catalogue (README.md).
   - `cd ui && npm run build` ; en développement `npm run dev` (ui/package.json).
   - `sudo docker compose -p gardiave up -d --build` puis `curl http://127.0.0.1:8080/health` (docker-compose.yml, port 8080 lié à localhost).
 
@@ -34,5 +36,6 @@
   - La partie générée de `ui/dist`.
 
 - **Pièges connus** :
+  - Une source n'écrit que ses colonnes dans `cves` : `db.upsert_cve` ignore les `None`. Ne pas y remettre de valeur par défaut, elle effacerait le KEV ou l'EPSS.
   - Le catalogue ne couvre que 2026 : une techno ancienne sans CVE récentes paraît plus propre qu'elle ne l'est (voir Roadmap dans le README).
-  - `app/api.py` a des écritures protégées par `ADMIN_PASSWORD` (en-tête `X-Admin-Token`) : ne pas retirer ce contrôle pour aller plus vite.
+  - `app/api.py` a des écritures protégées par une session ou par `ADMIN_PASSWORD` (en-tête `X-Admin-Token`) : ne pas retirer ce contrôle pour aller plus vite.

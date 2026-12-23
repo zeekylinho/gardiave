@@ -16,7 +16,9 @@ Licence MIT. Code: <https://github.com/zeekylinho/gardiave>.
 
 Critical flaws arrive scattered, in English, and forty outlets relay the same news six
 hours later. A tool that alerts on everything is a tool nobody reads. Gardiave bets on
-the opposite: **one CVE produces at most one alert**, and only when it is actionable.
+the opposite: **one CVE produces at most one alert**, and only when it is actionable. The
+one exception is an alert that gets worse: when a P1 enters KEV it becomes P0 and goes
+out again, marked as such.
 
 Case study: **CVE-2026-125690** (TeamViewer, published 2026-12-07, CVSS 10,
 unauthenticated RCE, fixed in 15.84.7). Its EPSS is 0.0742, it is absent from KEV, and
@@ -35,29 +37,27 @@ as P0.
 | **Grouping by technology** (7 PHP CVEs become one message) | done |
 | **Fixed versions extracted** from `lessThan` ranges ("fixed in 15.84.7") | done |
 | **OSV** for libraries (`npm:lodash@4.17.15`, `pypi:requests@2.2`) | done |
-| **Incremental refresh** (NVD `recent` feed, GitHub advisories) | done |
+| **Incremental refresh** (NVD `recent` feed, KEV, EPSS, vendor feeds), with the state of each source on screen | done |
 | **Family grouping** for the picker (Microsoft Office ≠ Microsoft Windows) | done |
 | API: inventory, notify channels, notify test, grouped alerts | done |
-| React UI: alerts, inventory picker, run history | done |
+| **Installed version** per entry: flaws that do not affect it are dropped, the fix shown is the one for that branch | done |
+| React UI: alert triage, inventory picker, settings, run history | done |
 | **Channel setup in the UI** (Teams, Slack, Discord, mail) with per-channel test | done |
 | **Configurable cycle** (1 min → weekly) + "run now" button | done |
 | **Alert tracking** (new / in progress / patched / ignored) | done |
 | **Inventory detection** from `requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`, CSV | done |
-| **Vendor advisories** (CERT-FR, oss-sec, Debian, Ubuntu, Red Hat, WordPress, Python) | done |
+| **Vendor advisories** (CERT-FR, oss-sec, Debian, Ubuntu, Red Hat, WordPress, Python), matched to your scope, no push yet | done |
 | **Export** to Markdown and PDF | done |
-| **Multi-user** (accounts, roles, per-team scope) | done |
+| **Accounts** (admin and member roles, sessions, who did what) | done |
 | **CVE detail page** | done |
 
 ## Quick start
 
 ```bash
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-cp .env.example .env                     # set ADMIN_PASSWORD at least
-.venv/bin/python -m app.cli init
-.venv/bin/python -m app.cli fetch --year 2026
-.venv/bin/python -m app.cli ingest --all --year 2026
-.venv/bin/python -m app.cli catalog
-.venv/bin/python -m app.cli dry-run --technos teamviewer,php --since 2026-11-01
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt -c requirements.lock
+cp .env.example .env                     # set ADMIN_PASSWORD and SECRET_KEY
+.venv/bin/python -m app.cli setup        # database, downloads, ingestion, catalogue
+.venv/bin/python -m app.cli serve
 ```
 
 With Docker (port 8080, bound to localhost only: ports 8000 and 10000 are already in
@@ -65,8 +65,21 @@ use on this host):
 
 ```bash
 sudo docker compose -p gardiave up -d --build
+sudo docker compose -p gardiave exec -u gardiave gardiave python -m app.cli setup
 curl http://127.0.0.1:8080/health
 ```
+
+The app process runs as the unprivileged `gardiave` user. The entrypoint starts as root
+only to hand `/app/data` over to it.
+
+### Upgrading from 0.2
+
+1. Rebuild, then run `python -m app.cli setup` once in the container. Operating system
+   CPEs (FortiOS, Cisco IOS XE, Windows Server) used to be dropped at ingestion, so the
+   catalogue has to be rebuilt to contain them.
+2. Open *Périmètre*. Families used to be stored as whole vendors. They still work, and a
+   button converts them into families. Check the result: conversion is narrower by design.
+3. Set `SECRET_KEY`, and `PUBLIC_READ=0` if anyone else can reach the app.
 
 The UI is served by the same container at `/`. The front end is compiled inside the
 image (Node stage), so `ui/dist` stays out of git.
@@ -75,6 +88,7 @@ image (Node stage), so `ui/dist` stays out of git.
 
 | Command | Effect |
 |---|---|
+| `setup` | `init`, `fetch`, `ingest` and `catalog` in a row |
 | `init` | create the SQLite database |
 | `fetch` | download KEV, the year's NVD gzip feed, EPSS bulk |
 | `ingest` | load local files (idempotent upsert) |
@@ -96,20 +110,28 @@ image (Node stage), so `ui/dist` stays out of git.
 | P2 | everything else: stored and browsable, never pushed |
 
 The "CVSS 10 + mature" rule exists because EPSS alone is blind to fresh maximum-severity
-flaws: TeamViewer sat at 0.0742 on 2026-12-11. Thresholds are overridable in `.env`
-(`EPSS_P0`, `EPSS_P1`, `CVSS_P0`, `CVSS_P1`, `CVE_MATURE_HOURS`).
+flaws: TeamViewer sat at 0.0742 on 2026-12-11. Thresholds start from `.env`
+(`EPSS_P0`, `EPSS_P1`, `CVSS_P0`, `CVSS_P1`, `CVE_MATURE_HOURS`) and can be changed in
+*Réglages > Seuils*, with a preview of how many alerts they would have produced.
+
+CNAs that are not the vendor (GitHub, Patchstack, Wordfence, VulDB...) do not count as a
+vendor advisory. The list is `THIRD_PARTY_CNAS` in `app/ingest.py`.
 
 ## The novelty gate
 
 Persisting and notifying are two different jobs. `persist()` stores every candidate
 above threshold, but only **new** CVEs become alerts: published within
-`NEW_WINDOW_HOURS` (default **720 h = 30 days**), or newly added to KEV within that
-window. Everything older stays readable through `/cve/<id>` and the feed, and is never
+`NEW_WINDOW_HOURS` (default **720 h = 30 days**), newly added to KEV within that window,
+or whose EPSS crossed the P0 threshold within it. Everything older stays readable through `/cve/<id>` and the feed, and is never
 pushed.
 
 Thirty days, not seven, because a vendor patch wave is a monthly event: a 7-day window
 silently drops an advisory three weeks old, which is exactly the case that motivates
-the tool. The `notified` column makes sure an alert that went out never goes out twice.
+the tool. The `deliveries` table keeps one row per alert, priority and channel, so an alert
+never reaches the same channel twice at the same priority.
+
+A dependency declared with its exact version is a special case: a known flaw that affects
+it is stored and shown even if it is old, but it is never pushed.
 
 Measured on the real database (`php` + `teamviewer`): **16 CVEs above threshold, 8 sent,
 8 suppressed**. Sent: the TeamViewer advisory (2026-12-07) and the 7 PHP CVEs of
@@ -119,7 +141,7 @@ Measured on the real database (`php` + `teamviewer`): **16 CVEs above threshold,
 ## Notification gateway
 
 One contract, several interchangeable channels. A failing channel never blocks the
-others, and the failure is returned as a `Receipt`, never swallowed.
+others. It keeps its own queue and is retried alone at the next cycle.
 
 ```
 AlertGroup (technology, day, priority, CVEs)
@@ -133,15 +155,21 @@ AlertGroup (technology, day, priority, CVEs)
         |                       +-- DryRunNotifier  (logs, default)
 ```
 
-`NOTIFY_CHANNELS=teams,slack,discord,mail` (comma separated). Default: `dryrun`.
-Each channel has its own variable: `TEAMS_WEBHOOK_URL`, `SLACK_WEBHOOK_URL`,
-`DISCORD_WEBHOOK_URL`, plus the SMTP block for mail. A channel without its URL is
-skipped at startup with a warning, never an error.
+Every configured channel is active, whether it comes from `.env` (`TEAMS_WEBHOOK_URL`,
+`SLACK_WEBHOOK_URL`, `DISCORD_WEBHOOK_URL`, the SMTP block) or from the UI. Setting
+`NOTIFY_CHANNELS=teams,mail` restricts the ones coming from `.env`. With no channel at all
+the gateway falls back to `dryrun`, which logs and never marks an alert as sent. To mute
+everything, use `DRY_RUN=1`.
+
+Collection runs around the clock. P1 messages wait for `SCHEDULE_DAYS` / `SCHEDULE_HOURS`;
+P0 messages leave immediately unless `PUSH_P0_ANYTIME=0`.
 
 Implementation notes:
 - **Teams**: Office 365 Connectors (`webhook.office.com`) were retired in May 2026.
   Gardiave posts an **Adaptive Card** to the Workflows trigger "When a Teams webhook
   request is received". Retries on 429 and 5xx, no retry on 400/404.
+- **Splitting**: messages are cut to fit Slack (50 blocks), Discord (10 embeds, 6,000
+  characters) and Teams (28 KB). If a later part fails, only that part is retried.
 - **Mail**: disabled while `SMTP_HOST` and `MAIL_TO` are empty. A bare VPS sending mail
   directly lands in spam: needs SPF, DKIM and DMARC on an owned domain, and preferably a
   transactional relay (Brevo, Resend). A `noreply@` that rejects replies makes
@@ -170,32 +198,38 @@ the general fix.
 4. Pick the channel, name it (for example `Gardiave`), then **Next** / **Add workflow**.
 5. Teams shows a webhook URL (`https://prod-XX.westeurope.logic.azure.com/workflows/...`).
    Copy it immediately, it is not shown in full again.
-6. Put it in `.env`:
+6. Paste it in *Réglages > Canaux*, or put it in `.env`:
 
 ```bash
 TEAMS_WEBHOOK_URL=https://prod-XX.../workflows/...
-NOTIFY_CHANNELS=teams
 ```
 
 7. Restart and test:
 
 ```bash
 sudo docker compose -p gardiave up -d
-curl -X POST http://127.0.0.1:8080/notify/test -H "X-Admin-Token: $ADMIN_PASSWORD"
+curl -X POST http://127.0.0.1:8080/channels/teams/test -H "X-Admin-Token: $ADMIN_PASSWORD"
 ```
 
 A `202` from the server means the card was accepted.
 
 ## Security
 
-Public read, **protected write**: every mutating route requires the `X-Admin-Token`
-header to equal `ADMIN_PASSWORD`. If `ADMIN_PASSWORD` is empty, writes return 503 instead
-of opening up, and linking a webhook is refused outright rather than storing a secret
-that cannot be decrypted later.
+Writes need an account. `admin` signs in with `ADMIN_PASSWORD`; other accounts are created
+in *Réglages > Comptes*. A member handles alerts and runs cycles, an admin also changes the
+scope, the channels and the thresholds. Sessions live in an `HttpOnly` cookie, only their
+hash is stored, and ten failed attempts from one address lock it out for five minutes.
+Behind a reverse proxy every user shares the proxy's address, hence the same counter.
+Scripts can keep using the `X-Admin-Token` header. If `ADMIN_PASSWORD` is empty, writes
+return 503.
 
-Webhook URLs are write access to your chat channel: Gardiave encrypts them in SQLite and
-never returns them in API responses. Treat `ADMIN_PASSWORD` as the master key, because
-losing it makes every stored webhook undecryptable.
+`PUBLIC_READ=0` closes reads as well: the inventory and the open alerts are a list of where
+to hit. It is the default in `.env.example`; an existing `.env` without the variable keeps
+public reads.
+
+Webhook URLs and the SMTP password are encrypted in SQLite and never returned by the API.
+The key derives from `SECRET_KEY`, or from `ADMIN_PASSWORD` when it is empty, in which case
+changing the password unlinks the channels.
 
 The container binds to `127.0.0.1` only. Exposing it publicly should go through a reverse
 proxy with TLS, never a direct port mapping. `/cve/{id}` serves the single-page app, so the
@@ -203,21 +237,27 @@ Vite build uses an absolute base (`/assets/…`).
 
 ## API
 
-Read endpoints are public, writes require `X-Admin-Token`.
+Writes require a session or `X-Admin-Token`. Reads too when `PUBLIC_READ=0`.
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | row counts, liveness |
+| GET | `/health` | liveness, and whether the data is fresh |
+| GET | `/overview` | scope, sources, channels, last cycle |
+| POST | `/login`, `/logout`; GET `/me` | session |
+| GET / POST / DELETE | `/users` | accounts |
+| GET / PUT | `/settings`; POST `/settings/preview` | thresholds, hours, SMTP |
 | GET | `/technos?q=` | type-ahead search over the 34,226 `vendor:product` pairs |
 | GET | `/categories`, `/categories/{key}` | families grouped by category, with counts |
 | GET / PUT | `/inventory` | read / replace the watched families |
+| POST | `/inventory/items`, `/inventory/remove`, `/inventory/version` | edit entries |
+| POST | `/inventory/convert` | turn 0.2 vendor entries into families |
 | POST | `/families/{key}` | toggle a single family |
-| GET | `/alerts?grouped=1&limit=60` | grouped alert feed |
+| GET | `/alerts?grouped=1&status=open` | grouped alert feed |
 | GET | `/api/cve/{id}` | one CVE (the JSON route; `/cve/{id}` is the HTML page) |
 | GET | `/channels`, POST `/channels/{key}`, DELETE `/channels/{key}` | list, link, unlink a channel |
 | POST | `/channels/{key}/test` | send a real test message |
 | GET | `/cycle`, POST `/cycle/schedule`, POST `/cycle/run` | schedule and trigger a cycle |
-| GET | `/tracking`, POST `/alerts/{id}/status` | alert tracking |
+| GET | `/tracking`, POST `/alerts/status`, `/alerts/{id}/status` | alert tracking, one or several |
 | POST | `/inventory/detect`, `/inventory/import` | parse a manifest, then import it |
 | GET | `/advisories`, POST `/advisories/refresh` | vendor advisory feed |
 | GET | `/export.md`, `/export.pdf` | report export |
@@ -227,20 +267,17 @@ Interactive schema: `/docs`.
 
 ## The UI
 
-Four sections, each with sub-tabs, because eight top-level tabs is unusable:
+Four sections, one URL per screen:
 
-- **Alertes** – the grouped alert feed, severity-coloured, with fixed versions inline.
-- **Périmètre** – *Familles* (checkbox grid, one box per family, not per version) and
-  *Importer un manifeste* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`,
-  `Gemfile`, CSV).
-- **Réglages** – *Canaux* (link, test, unlink Teams / Slack / Discord / mail, plus a
-  step-by-step tutorial per channel) and *Fréquence* (1 min to weekly, applied live).
-- **Journal** – *Suivi* (new / in progress / patched / ignored), *Avis éditeurs*
-  (CERT-FR, oss-sec, Debian, Ubuntu, Red Hat, WordPress, Python) and *Historique*.
-
-Webhooks are encrypted at rest with Fernet, using a key derived from `ADMIN_PASSWORD`
-(PBKDF2, 200,000 iterations). Unlinking a channel clears both the database row and the
-in-process config, so the UI state is correct immediately rather than after a restart.
+- **Alertes**: triage. Take an alert, mark it patched, ignore it with a reason, reopen it.
+  Filters live in the URL. An empty screen says whether it means "nothing to do", "nothing
+  watched" or "sources are stale".
+- **Périmètre**: *Familles* (one box per family, optional installed version) and *Importer
+  un manifeste* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`,
+  or a CSV with `techno` and `version` columns).
+- **Réglages**: *Canaux*, *Cycle et horaires* (frequency, hours, source health), *Seuils*,
+  *Comptes*.
+- **Journal**: *Avis éditeurs*, flagged when they mention your scope, and *Cycles*.
 
 ### Responsive
 
@@ -256,7 +293,6 @@ All free, most without a key (verified 2026-12-13):
 | Source | Role | Volume at check time |
 |---|---|---|
 | NVD `recent` feed | hourly refresh, 3 MB gzipped | 8,516 CVEs (2026-12-13) |
-| GitHub advisories (GHSA) | package ecosystems, 60 req/h unauthenticated | 100 per page |
 | NVD annual gzip feeds | catalogue, CVSS, CPE | 109,620 CVEs for 2026, 34,226 `vendor:product` pairs |
 | CISA KEV (JSON) | active exploitation | 1,826 entries |
 | FIRST EPSS (bulk + API) | exploitation probability | 425,631 scores |
@@ -270,14 +306,17 @@ used for single-CVE enrichment.
 ## Tests
 
 ```bash
-.venv/bin/python -m pytest -q          # 314 tests
+.venv/bin/python -m pytest -q          # 424 tests, no download needed
 .venv/bin/python -m coverage run --source=app -m pytest -q
-.venv/bin/python -m coverage report    # 90 %
+.venv/bin/python -m coverage report    # 85 %, CI fails under 80 %
 ```
 
 | Suite | What it covers |
 |---|---|
 | `test_acceptance.py` | real CVE v5 records and real EPSS scores: TeamViewer in P0, the November PHP wave in P1, PHP2Shell in P0 via KEV, idempotence, novelty gate, FrankenPHP excluded from `php` |
+| `test_fiabilite.py` | sources that no longer overwrite each other, per-channel delivery, P1 to P0 escalation, night and weekend, failing sources |
+| `test_perimetre.py` | families, version verdicts, manifest import, advisories |
+| `test_acces.py` | sessions, roles, rate limit, private read, settings, triage |
 | `test_scoring*.py` | every rule at its exact threshold (0.899 vs 0.9, CVSS 10 fresh vs mature), signal combinations, score ordering |
 | `test_ingest.py` | NVD gzip and plain feeds, Rejected filtering, CPE extraction, KEV, CVE v5 enrichment, EPSS bulk, catalogue build |
 | `test_notify*.py` | grouping, fixed versions, all four channels against a real local HTTP server, retries on 429/500, no retry on 404, one broken channel not blocking others, mail rendering |
@@ -288,19 +327,21 @@ used for single-CVE enrichment.
 
 ## Screenshots
 
-| Alerts | Inventory |
+| Alerts | Scope |
 |---|---|
-| ![Alerts](docs/alerts.png) | ![Inventory](docs/inventory.png) |
+| ![Alerts](docs/alerts.png) | ![Scope](docs/inventory.png) |
 
-![Run history](docs/runs.png)
+| One CVE | Cycles |
+|---|---|
+| ![CVE](docs/cve.png) | ![Cycles](docs/runs.png) |
+
+Taken on 2026-12-23 with real KEV and CVE records.
 
 Responsive, audited at 360, 390, 768, 1024, 1440 and 1600 px: no horizontal overflow on
-any section, the eight-tab bar collapsed into four sections with sub-tabs, tables scroll
+any section, tables scroll
 inside their own frame, and touch targets are at least 38 px tall.
 
-| Mobile 390 | Tablet 768 |
-|---|---|
-| ![Mobile](docs/resp-mobile.png) | ![Tablet](docs/resp-tablette.png) |
+![Mobile, 390 px](docs/resp-mobile.png)
 
 ## Project layout
 
@@ -311,6 +352,9 @@ app/
   scoring.py    P0/P1/P2 rules
   ingest.py     KEV, NVD, EPSS, CVE v5 loaders
   osv.py        library advisories
+  versions.py   installed version against affected ranges
+  auth.py       sessions and roles
+  settings.py   settings editable in the UI
   scheduler.py  internal cron
   notify/       gateway and channels
   db.py         SQLite schema
@@ -328,16 +372,15 @@ Gardiave groups the catalogue into **families** (`app/families.py`): a curated t
 regexes maps `vendor + product` onto a readable name — *Microsoft Office*, *Microsoft
 Windows*, *PHP*, *Apache HTTP Server* — and everything unmatched falls back to the
 canonical vendor with corporate suffixes stripped (`microsoft_corporation` →
-*microsoft*). Checking **PHP** writes **72 vendors** into the inventory at once, which is
-what you actually want: `php`, `php_group`, FrankenPHP, PHPMailer, the SDKs publishing
-under that name.
+*microsoft*).
 
-Measured on the real catalogue: **10,620 families** covering 34,226 couples; the 11
-categories split them 1,070 clients / 2,607 web / 4,498 industrial-IoT and so on.
+The inventory stores the family itself (`family:php`), evaluated against each product at
+every cycle. A product published next year joins its family on its own, and unchecking
+*Microsoft Office* leaves *Microsoft Windows* alone. Families named after a common word are
+tied to their vendor: `word_count_plugin` is not Office, Cisco IOS is not Apple iOS.
 
-Performance note: computing families live took 38 s per request (34,226 classifications
-plus 70 regexes). It is now cached by catalogue size and prewarmed in a background thread
-at startup: **0.25 s** on the first request.
+Performance note: classifications are memoised per product and prewarmed in a background
+thread at startup, so a refreshed catalogue only computes what is new.
 
 ## Roadmap
 
@@ -346,18 +389,18 @@ tracking, manifest import, multi-user accounts, Markdown/PDF export.
 
 Next, roughly by value:
 
-1. **User management screens.** `app/users.py` is complete (PBKDF2, admin/member roles,
-   per-team inventory) but there is no page for it, so accounts are created via the API.
-2. **Real session auth.** The UI still authenticates with a raw admin token in
-   `sessionStorage`. Per-user sessions would make the multi-user model actually usable.
-3. **Reverse proxy with TLS.** The container binds to localhost; a Caddy front with
+1. **Push vendor advisories.** CERT-FR alerts that mention the scope are flagged in the UI
+   but do not notify yet: alerts are keyed by CVE.
+2. **SSVC and exposure in the score.** CISA publishes exploitation, automatability and
+   impact in the CVE record; an "exposed to the internet" flag would complete it.
+3. **CVE v5 list as the primary source.** Since April 2026 NVD only enriches part of the CVEs.
+4. **OIDC** (Entra ID), and a scope and channel per team. `app/users.py` already stores
+   per-team inventories, nothing uses them yet.
+5. **Reverse proxy with TLS.** The container binds to localhost; a Caddy front with
    automatic certificates is the missing production piece.
-4. **Ingest the 2025 NVD feed.** The catalogue only covers 2026, so a long-lived product
+6. **Ingest the 2025 NVD feed.** The catalogue only covers 2026, so a long-lived product
    with no recent CVE looks cleaner than it is.
-5. **Persisted last-seen state** as a complement to the fixed novelty window, so a CVE
-   that appears late in an old NVD feed is not silently dropped.
-6. **Notifier for Matrix and ntfy**, both self-hostable, for teams that already run one.
 
-Known limits worth stating plainly: no CVSS v4 vectoring on older records, no vendor
-version-range parsing beyond CVE v5 `lessThan`, and SQLite is single-writer (fine for a
+Known limits worth stating plainly: no CVSS v4 vectoring on older records, version
+verdicts only for numeric versions (anything else is reported as "to check"), and SQLite is single-writer (fine for a
 team, not for a centralised multi-site deployment).

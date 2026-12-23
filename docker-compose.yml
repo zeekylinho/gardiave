@@ -1,7 +1,7 @@
 services:
   gardiave:
     build: .
-    image: gardiave:0.2
+    image: gardiave:0.3
     env_file:
       - .env
     ports:
