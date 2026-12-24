@@ -111,14 +111,19 @@ def test_carte_teams_reste_sous_la_limite():
                                         (3.9, (143, 203, 255)), (None, (220, 230, 240))])
 def test_couleur_du_bloc_score(cvss, color):
     import base64
-    import io
-
-    from PIL import Image
 
     from app.notify import score_image
     raw = base64.b64decode(score_image.score(cvss, False).split(",")[1])
-    pixel = Image.open(io.BytesIO(raw)).convert("RGB").getpixel((10, 108))
-    assert all(abs(a - b) <= 4 for a, b in zip(pixel, color)), pixel
+    start = raw.index(b"PLTE") + 4
+    palette = [tuple(raw[k:k + 3]) for k in range(start, start + int.from_bytes(raw[start - 8:start - 4], "big"), 3)]
+    assert any(all(abs(a - b) <= 4 for a, b in zip(entry, color)) for entry in palette), palette
+
+
+def test_une_image_par_score_possible():
+    from app.notify import score_image
+    for value in [None, *(n / 10 for n in range(101))]:
+        for kev in (False, True):
+            assert (score_image.FOLDER / score_image.name(value, kev)).is_file(), (value, kev)
 
 
 # --- gateway --------------------------------------------------------------

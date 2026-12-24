@@ -168,7 +168,7 @@ Implementation notes:
 - **Teams**: Office 365 Connectors (`webhook.office.com`) were retired in May 2026.
   Gardiave posts an **Adaptive Card** to the Workflows trigger "When a Teams webhook
   request is received". Retries on 429 and 5xx, no retry on 400/404. Cards allow neither
-  fonts nor free colours, so the score block is a small PNG drawn by `score_image.py` and
+  fonts nor free colours, so the score block is a small PNG (`tools/score_images.py`)
   embedded in the message; the CVSS is repeated as text in case a client hides the picture.
 - **Splitting**: messages are cut to fit Slack (50 blocks), Discord (10 embeds, 6,000
   characters) and Teams (28 KB). If a later part fails, only that part is retried.
