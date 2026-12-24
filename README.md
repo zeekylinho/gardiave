@@ -269,15 +269,19 @@ Interactive schema: `/docs`.
 
 Four sections, one URL per screen:
 
-- **Alertes**: triage. Take an alert, mark it patched, ignore it with a reason, reopen it.
-  Filters live in the URL. An empty screen says whether it means "nothing to do", "nothing
+- **Alertes**: triage, most severe first. Take an alert, mark it patched, ignore it with a
+  reason, reopen it; every action can be undone from the toast. Filters live in the URL. An empty screen says whether it means "nothing to do", "nothing
   watched" or "sources are stale".
 - **Périmètre**: *Familles* (one box per family, optional installed version) and *Importer
-  un manifeste* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`,
+  un fichier* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`,
   or a CSV with `techno` and `version` columns).
 - **Réglages**: *Canaux*, *Cycle et horaires* (frequency, hours, source health), *Seuils*,
   *Comptes*.
 - **Journal**: *Avis éditeurs*, flagged when they mention your scope, and *Cycles*.
+
+Navy by default, with a light theme one click away (kept per browser). Yellow means P0, light
+blue means P1, red is kept for failures. Fonts (Big Shoulders, Archivo, both OFL) are bundled:
+the UI makes no external request.
 
 ### Responsive
 
@@ -335,7 +339,9 @@ used for single-CVE enrichment.
 |---|---|
 | ![CVE](docs/cve.png) | ![Cycles](docs/runs.png) |
 
-Taken on 2026-12-23 with real KEV and CVE records.
+![Light theme](docs/alerts-light.png)
+
+Taken on 2026-12-24 with real KEV and CVE records.
 
 Responsive, audited at 360, 390, 768, 1024, 1440 and 1600 px: no horizontal overflow on
 any section, tables scroll

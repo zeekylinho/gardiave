@@ -1,8 +1,51 @@
 import { useEffect, useState } from "react";
 import { getCycle, runCycleNow, setSchedule } from "./api";
 import type { CycleStatus } from "./api";
-import { SOURCE_LABEL, formatDate } from "./format";
+import { SOURCE_LABEL, formatDate, plural } from "./format";
+import { PageHead } from "./parts";
 import { Field, SaveBar, useSettings } from "./useSettings";
+
+const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+const DAY_LABELS = ["Lun", "Mar", "Mer", "Jeu", "Ven", "Sam", "Dim"];
+
+/** `mon-fri` ou `mon,wed` vers des numéros de jour, comme `parse_days` côté serveur. */
+function parseDays(value: string): Set<number> {
+  const out = new Set<number>();
+  for (const part of value.toLowerCase().split(",")) {
+    const [first, last = first] = part.trim().split("-").map((d) => DAYS.indexOf(d));
+    if (first < 0 || last < 0) continue;
+    for (let n = 0; n <= (last - first + 7) % 7; n++) out.add((first + n) % 7);
+  }
+  return out;
+}
+
+/** Quand les P1 partent : on coche des jours, on choisit deux heures. */
+function Slot({ form }: { form: ReturnType<typeof useSettings> }) {
+  const days = parseDays(String(form.get("SCHEDULE_DAYS")));
+  const [from, to] = String(form.get("SCHEDULE_HOURS")).split("-").map(Number);
+  const toggle = (day: number) => {
+    const next = new Set(days);
+    if (!next.delete(day)) next.add(day);
+    if (next.size) form.set("SCHEDULE_DAYS", DAYS.filter((_, i) => next.has(i)).join(","));
+  };
+  const hours = (first: number, last: number) =>
+    Array.from({ length: last - first + 1 }, (_, i) => <option key={i} value={first + i}>{first + i} h</option>);
+  return (
+    <>
+      <div className="seg days" role="group" aria-label="Jours">
+        {DAY_LABELS.map((label, i) => (
+          <button key={label} aria-pressed={days.has(i)} onClick={() => toggle(i)}>{label}</button>
+        ))}
+      </div>
+      <div className="row">
+        <span>De</span>
+        <select aria-label="Heure de début" value={from} onChange={(e) => form.set("SCHEDULE_HOURS", `${e.target.value}-${to}`)}>{hours(0, to - 1)}</select>
+        <span>à</span>
+        <select aria-label="Heure de fin" value={to} onChange={(e) => form.set("SCHEDULE_HOURS", `${from}-${e.target.value}`)}>{hours(from + 1, 24)}</select>
+      </div>
+    </>
+  );
+}
 
 export function CycleView() {
   const form = useSettings();
@@ -32,41 +75,27 @@ export function CycleView() {
   const last = status?.last_run;
 
   return (
-    <div className="cycle">
-      <header className="page-head">
-        <div>
-          <h2>Cycle de collecte</h2>
-          <p>La collecte tourne jour et nuit. Seuls les messages P1 attendent la plage horaire.</p>
-        </div>
-      </header>
+    <div className="page">
+      <PageHead title="Cycle et horaires" actions={
+        <button className="primary" disabled={!status || status.running} onClick={() => act(runCycleNow, "Cycle lancé.")}>
+          {status?.running ? "Cycle en cours…" : "Lancer un cycle"}
+        </button>
+      }>
+        {last && (last.stats.error
+          ? <span className="error">Dernier cycle en échec, le {formatDate(last.started_at, true)} : {last.stats.error}</span>
+          : `Dernier cycle le ${formatDate(last.started_at, true)} : ${last.stats.candidates ?? 0} CVE évaluées, ${plural(last.stats.created ?? 0, "alerte")} de plus.`)}
+      </PageHead>
       {error && <p className="error" role="alert">{error}</p>}
-      {note && <p className="ok" role="status">{note}</p>}
+      {note && <p className="good" role="status">{note}</p>}
 
-      <section className="panel-2">
-        <h3>Lancer maintenant</h3>
-        <div className="row-inline wrap">
-          <button className="primary" disabled={!status || status.running}
-            onClick={() => act(runCycleNow, "cycle lancé")}>
-            {status?.running ? "Cycle en cours…" : "Lancer un cycle"}
-          </button>
-          {last && (
-            <span className={last.stats.error ? "error" : "muted"}>
-              Dernier : {formatDate(last.started_at, true)}
-              {last.stats.error ? `, en échec : ${last.stats.error}`
-                : `, ${last.stats.candidates ?? 0} CVE évaluées, ${last.stats.created ?? 0} nouvelle(s) alerte(s)`}
-            </span>
-          )}
-        </div>
-      </section>
-
-      <section className="panel-2">
-        <h3>Sources</h3>
+      <section className="panel">
+        <h2>Sources</h2>
         <ul className="sources">
           {status?.sources.map((s) => (
             <li key={s.name}>
               <span>{s.label}</span>
-              <span className={`tag ${s.state === "ok" ? "good" : s.state === "never" ? "" : "bad"}`}>{SOURCE_LABEL[s.state]}</span>
-              <span className="muted">
+              <span className={s.state === "ok" ? "tag" : "tag hot"}>{SOURCE_LABEL[s.state]}</span>
+              <span className="dim">
                 {s.error ?? (s.last_ok ? `${formatDate(s.last_ok, true)}, ${(s.items ?? 0).toLocaleString("fr-FR")} éléments` : "")}
               </span>
             </li>
@@ -74,31 +103,32 @@ export function CycleView() {
         </ul>
       </section>
 
-      <section className="panel-2">
-        <h3>Fréquence</h3>
-        <div className="schedule-grid">
-          {status?.schedules.map((s) => (
-            <button key={s.key} className={status.schedule === s.key ? "schedule on" : "schedule"}
-              aria-pressed={status.schedule === s.key}
-              onClick={() => act(() => setSchedule(s.key), "fréquence appliquée")}>{s.label}</button>
-          ))}
-        </div>
+      <section className="panel">
+        <h2>Fréquence</h2>
+        <label className="field">
+          <span>Collecter</span>
+          <select value={status?.schedule ?? ""} onChange={(e) => act(() => setSchedule(e.target.value), "Fréquence appliquée.")}>
+            {status?.schedules.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+          </select>
+          <em>La collecte tourne jour et nuit.</em>
+        </label>
       </section>
 
-      <section className="panel-2">
-        <h3>Plage horaire des messages P1</h3>
-        <div className="fields">
-          <Field form={form} name="SCHEDULE_HOURS" label="Heures" hint="8-20 : de 8 h à 20 h, heure de Paris par défaut" />
-          <Field form={form} name="SCHEDULE_DAYS" label="Jours" hint="mon-fri, ou une liste : mon,wed,sat" />
-          <Field form={form} name="PUBLIC_BASE_URL" label="Adresse de Gardiave" hint="utilisée dans les liens des messages" />
-        </div>
+      <section className="panel">
+        <h2>Quand envoyer les P1</h2>
+        {form.ready && <Slot form={form} />}
         <label className="check">
           <input type="checkbox" checked={form.get("PUSH_P0_ANYTIME") === true}
             onChange={(e) => form.set("PUSH_P0_ANYTIME", e.target.checked)} />
           Envoyer les P0 à toute heure, y compris la nuit et le week-end
         </label>
-        <SaveBar form={form} />
       </section>
+
+      <section className="panel">
+        <h2>Liens des messages</h2>
+        <Field form={form} name="PUBLIC_BASE_URL" label="Adresse de Gardiave" hint="celle que tes collègues ouvrent, ex. https://gardiave.interne" />
+      </section>
+      <SaveBar form={form} />
     </div>
   );
 }

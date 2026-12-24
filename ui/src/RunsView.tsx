@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { getRuns } from "./api";
 import { formatDate } from "./format";
+import { PageHead } from "./parts";
 import type { RunRow } from "./types";
 
 export function RunsView() {
@@ -15,25 +16,25 @@ export function RunsView() {
       .finally(() => setLoading(false));
   }, []);
 
-  if (loading) return <p className="runs muted">Chargement…</p>;
-  if (error) return <p className="runs error">{error}</p>;
+  if (loading) return <p className="page dim">Chargement…</p>;
+  if (error) return <p className="page error">{error}</p>;
   if (!runs.length) {
-    return <p className="runs muted">Aucun cycle enregistré. Lance-en un depuis Réglages, Cycle et horaires.</p>;
+    return <p className="page dim">Aucun cycle enregistré. Lance-en un depuis Réglages, Cycle et horaires.</p>;
   }
 
   return (
-    <div className="runs">
-      <table>
+    <div className="page">
+      <PageHead title="Cycles">Les 30 derniers passages de la collecte, du plus récent au plus ancien.</PageHead>
+      <div className="panel scroll"><table>
         <thead>
           <tr>
             <th>Début</th>
-            <th>Candidats</th>
+            <th>Résultat</th>
+            <th>CVE évaluées</th>
             <th>P0</th>
             <th>P1</th>
-            <th>Créées</th>
-            <th>Groupes</th>
-            <th>En attente</th>
-            <th>Résultat</th>
+            <th>Nouvelles alertes</th>
+            <th>P1 en attente</th>
           </tr>
         </thead>
         <tbody>
@@ -48,21 +49,20 @@ export function RunsView() {
             return (
               <tr key={run.id}>
                 <td>{formatDate(run.started_at, true)}</td>
+                <td className={problems.length ? "error" : ""}>
+                  {problems.length ? problems.join(" ; ") : sent.length ? `Envoyé : ${sent.join(", ")}`
+                    : s.groups ? "Aucun canal relié" : "Rien à envoyer"}
+                </td>
                 <td>{s.candidates ?? 0}</td>
                 <td>{s.P0 ?? 0}</td>
                 <td>{s.P1 ?? 0}</td>
                 <td>{s.created ?? 0}</td>
-                <td>{s.groups ?? 0}</td>
                 <td>{s.held ?? 0}</td>
-                <td className={problems.length ? "error" : ""}>
-                  {problems.length ? problems.join(" ; ") : sent.length ? `envoyé : ${sent.join(", ")}`
-                    : s.groups ? "aucun canal relié" : "rien à envoyer"}
-                </td>
               </tr>
             );
           })}
         </tbody>
-      </table>
+      </table></div>
     </div>
   );
 }

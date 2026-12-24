@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { previewSettings } from "./api";
+import { PageHead } from "./parts";
 import { Field, SaveBar, useSettings } from "./useSettings";
 
 const LIMITS = ["EPSS_P0", "EPSS_P1", "CVSS_P0", "CVSS_P1"];
@@ -7,59 +8,44 @@ const LIMITS = ["EPSS_P0", "EPSS_P1", "CVSS_P0", "CVSS_P1"];
 export function ThresholdsView() {
   const form = useSettings();
   const [preview, setPreview] = useState<{ P0: number; P1: number; days: number } | null>(null);
-  const [note, setNote] = useState("");
-  const values = JSON.stringify(LIMITS.map((k) => form.draft[k]));
+  const [error, setError] = useState("");
+  const values = JSON.stringify(Object.fromEntries(LIMITS.map((k) => [k, form.get(k)])));
 
-  useEffect(() => setPreview(null), [values]);
-
-  const simulate = async () => {
-    setNote("calcul…");
-    try {
-      setPreview(await previewSettings(Object.fromEntries(LIMITS.map((k) => [k, form.get(k)]))));
-      setNote("");
-    } catch (e) {
-      setNote((e as Error).message);
-    }
-  };
+  // L'effet des seuils se voit pendant qu'on les règle, avant d'enregistrer.
+  useEffect(() => {
+    if (!form.ready) return;
+    const timer = setTimeout(() => {
+      previewSettings(JSON.parse(values)).then((p) => { setPreview(p); setError(""); })
+        .catch((e: Error) => { setPreview(null); setError(e.message); });
+    }, 400);
+    return () => clearTimeout(timer);
+  }, [form.ready, values]);
 
   return (
-    <div className="cycle">
-      <header className="page-head">
-        <div>
-          <h2>Seuils d'alerte</h2>
-          <p>Une faille du KEV est toujours P0. Ces seuils décident pour toutes les autres.</p>
-        </div>
-      </header>
+    <div className="page">
+      <PageHead title="Seuils d'alerte">
+        Une faille du KEV est toujours P0. Ces seuils décident pour toutes les autres.
+      </PageHead>
 
-      <section className="panel-2">
-        <h3><span className="prio p0">P0</span> envoyée tout de suite</h3>
-        <div className="fields">
-          <Field form={form} name="EPSS_P0" label="EPSS à partir de" type="number" step="0.05" hint="probabilité d'exploitation, de 0 à 1" />
-          <Field form={form} name="CVSS_P0" label="CVSS à partir de" type="number" step="0.1" hint="gravité, de 0 à 10, sur une CVE mûre" />
+      <section className="preview" aria-live="polite">
+        {preview && <p><strong>{preview.P0}</strong> P0 <strong>{preview.P1}</strong> P1</p>}
+        <span>{error || !preview ? error || "Calcul…" : `pour ton périmètre sur les ${preview.days} derniers jours${form.dirty ? ", avec ces nouveaux seuils" : ""}`}</span>
+      </section>
+
+      <div className="pair">
+        <section className="panel">
+          <h2>P0, envoyée tout de suite</h2>
+          <Field form={form} name="EPSS_P0" label="Risque EPSS à partir de (%)" type="number" step="5" scale={100} hint="probabilité d'exploitation sous 30 jours" />
+          <Field form={form} name="CVSS_P0" label="Gravité CVSS à partir de" type="number" step="0.1" hint="de 0 à 10, sur une CVE mûre" />
           <Field form={form} name="CVE_MATURE_HOURS" label="CVE mûre après (heures)" type="number" step="1" hint="laisse le temps aux corrections de score" />
-        </div>
-      </section>
-      <section className="panel-2">
-        <h3><span className="prio p1">P1</span> envoyée pendant la plage horaire</h3>
-        <div className="fields">
-          <Field form={form} name="EPSS_P1" label="EPSS à partir de" type="number" step="0.05" />
-          <Field form={form} name="CVSS_P1" label="CVSS à partir de" type="number" step="0.1" />
-          <Field form={form} name="NEW_WINDOW_HOURS" label="Nouvelle pendant (heures)" type="number" step="24" hint="720 h = 30 jours, au-delà pas d'alerte" />
-        </div>
-      </section>
-
-      <section className="panel-2">
-        <h3>Essayer avant d'enregistrer</h3>
-        <div className="row-inline">
-          <button onClick={simulate}>Simuler</button>
-          <span className="muted" role="status">
-            {preview
-              ? <>Sur les {preview.days} derniers jours : <strong className="prio p0">{preview.P0} P0</strong> et{" "}
-                <strong className="prio p1">{preview.P1} P1</strong> pour ton périmètre.</>
-              : note || "Compte les alertes que ces seuils auraient données."}
-          </span>
-        </div>
-      </section>
+        </section>
+        <section className="panel">
+          <h2>P1, envoyée aux heures choisies</h2>
+          <Field form={form} name="EPSS_P1" label="Risque EPSS à partir de (%)" type="number" step="5" scale={100} />
+          <Field form={form} name="CVSS_P1" label="Gravité CVSS à partir de" type="number" step="0.1" />
+          <Field form={form} name="NEW_WINDOW_HOURS" label="Alerter si publiée depuis moins de (jours)" type="number" step="1" scale={1 / 24} hint="au-delà, seul le KEV ou un bond de l'EPSS alerte" />
+        </section>
+      </div>
       <SaveBar form={form} />
     </div>
   );

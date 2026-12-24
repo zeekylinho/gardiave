@@ -12,11 +12,15 @@ from . import channels, config, db, scheduler
 PREFIX = "config."
 
 
-def _number(low, high):
+def _number(low, high, scale=1, unit=""):
+    """`scale` et `unit` : ce que l'interface affiche, pour que l'erreur parle la même langue."""
     def check(value):
-        number = float(value)
+        try:
+            number = float(value)
+        except (TypeError, ValueError):
+            raise ValueError("un nombre est attendu") from None
         if not low <= number <= high:
-            raise ValueError("doit être compris entre %g et %g" % (low, high))
+            raise ValueError("doit être compris entre %g et %g%s" % (low * scale, high * scale, unit))
         return number
     return check
 
@@ -66,9 +70,9 @@ def _url(value):
 
 # cle de config -> controle. L'ordre est celui de l'interface.
 FIELDS = {
-    "EPSS_P0": _number(0, 1), "EPSS_P1": _number(0, 1),
+    "EPSS_P0": _number(0, 1, 100, " %"), "EPSS_P1": _number(0, 1, 100, " %"),
     "CVSS_P0": _number(0, 10), "CVSS_P1": _number(0, 10),
-    "CVE_MATURE_HOURS": _number(0, 720), "NEW_WINDOW_HOURS": _number(1, 8760),
+    "CVE_MATURE_HOURS": _number(0, 720), "NEW_WINDOW_HOURS": _number(24, 8760, 1 / 24, " jours"),
     "SCHEDULE_HOURS": _hours, "SCHEDULE_DAYS": _days, "PUSH_P0_ANYTIME": _bool,
     "PUBLIC_BASE_URL": _url,
     "SMTP_HOST": _host, "SMTP_PORT": _port, "SMTP_STARTTLS": _bool,
@@ -76,6 +80,13 @@ FIELDS = {
     "MAIL_FROM": _emails, "MAIL_TO": _emails,
 }
 SECRETS = {"SMTP_PASSWORD"}
+LABELS = {
+    "EPSS_P0": "Risque EPSS de P0", "EPSS_P1": "Risque EPSS de P1",
+    "CVSS_P0": "Gravité CVSS de P0", "CVSS_P1": "Gravité CVSS de P1",
+    "CVE_MATURE_HOURS": "CVE mûre", "NEW_WINDOW_HOURS": "Fenêtre d'alerte",
+    "PUBLIC_BASE_URL": "Adresse de Gardiave", "SMTP_HOST": "Serveur", "SMTP_PORT": "Port",
+    "MAIL_FROM": "Expéditeur", "MAIL_TO": "Destinataires",
+}
 LIMITS = ("EPSS_P0", "EPSS_P1", "CVSS_P0", "CVSS_P1")
 
 
@@ -88,7 +99,7 @@ def clean(values: dict) -> dict:
         try:
             out[key] = FIELDS[key](raw)
         except (TypeError, ValueError) as exc:
-            raise ValueError("%s : %s" % (key, exc)) from exc
+            raise ValueError("%s : %s" % (LABELS.get(key, key), exc)) from exc
     merged = {k: out.get(k, getattr(config, k)) for k in LIMITS}
     for metric in ("EPSS", "CVSS"):
         if merged[metric + "_P1"] > merged[metric + "_P0"]:

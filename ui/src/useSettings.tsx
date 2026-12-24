@@ -39,13 +39,17 @@ export function useSettings() {
 
 type Form = ReturnType<typeof useSettings>;
 
-export function Field({ form, name, label, hint, type = "text", step }: {
-  form: Form; name: string; label: string; hint?: string; type?: string; step?: string;
+/** `scale` affiche une autre unité que celle stockée : 0,9 en base se lit et se saisit « 90 % ». */
+export function Field({ form, name, label, hint, type = "text", step, scale = 1 }: {
+  form: Form; name: string; label: string; hint?: string; type?: string; step?: string; scale?: number;
 }) {
+  const raw = form.get(name);
+  const shown = scale === 1 || raw === "" ? String(raw) : String(+(Number(raw) * scale).toFixed(4));
   return (
     <label className="field">
       <span>{label}</span>
-      <input type={type} step={step} value={String(form.get(name))} onChange={(e) => form.set(name, e.target.value)}
+      <input type={type} step={step} value={shown}
+        onChange={(e) => form.set(name, scale === 1 || e.target.value === "" ? e.target.value : Number(e.target.value) / scale)}
         autoComplete={type === "password" ? "new-password" : "off"} />
       {hint && <em>{hint}</em>}
     </label>
@@ -54,9 +58,10 @@ export function Field({ form, name, label, hint, type = "text", step }: {
 
 export function SaveBar({ form }: { form: Form }) {
   return (
-    <div className="row-inline">
+    <div className={form.dirty ? "savebar dirty" : "savebar"}>
       <button className="primary" disabled={!form.dirty} onClick={form.save}>Enregistrer</button>
-      {form.done && <span className="ok" role="status">enregistré, appliqué tout de suite</span>}
+      {form.dirty && <span>Modifications non enregistrées</span>}
+      {form.done && <span className="good" role="status">Enregistré, appliqué tout de suite</span>}
       {form.error && <span className="error" role="alert">{form.error}</span>}
     </div>
   );

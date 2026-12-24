@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { clearChannel, getChannels, setChannel, testChannel } from "./api";
 import type { Channel } from "./api";
+import { PageHead } from "./parts";
 import { Field, useSettings } from "./useSettings";
 
 /**
@@ -36,8 +37,8 @@ const ICONS: Record<string, ReactElement> = {
   ),
   mail: (
     <svg viewBox="0 0 24 24" aria-hidden="true" className="brand">
-      <rect x="2.5" y="5" width="19" height="14" rx="2" fill="none" stroke="#c9d1d9" strokeWidth="1.6" />
-      <path d="M3 6.5 12 13l9-6.5" fill="none" stroke="#c9d1d9" strokeWidth="1.6" />
+      <rect x="2.5" y="5" width="19" height="14" rx="2" fill="none" stroke="currentColor" strokeWidth="1.6" />
+      <path d="M3 6.5 12 13l9-6.5" fill="none" stroke="currentColor" strokeWidth="1.6" />
     </svg>
   ),
 };
@@ -51,7 +52,7 @@ const TUTORIAL: Record<string, { steps: string[]; note?: string }> = {
       "Cherche le modèle « Publier dans un canal lorsqu'une demande de webhook est reçue ».",
       "Choisis le canal, donne un nom (Gardiave), puis « Suivant » et « Ajouter un workflow ».",
       "Teams affiche une URL https://prod-XX.westeurope.logic.azure.com/workflows/… Copie-la tout de suite.",
-      "Colle-la ci-dessus, clique « Lier », puis « Tester » : la carte doit arriver dans le canal.",
+      "Colle-la dans le champ au-dessus, clique « Relier », puis « Tester » : la carte doit arriver dans le canal.",
     ],
     note: "Les anciens webhooks « Office 365 Connector » n'existent plus depuis mai 2026 : c'est bien Workflows, pas un connecteur.",
   },
@@ -61,7 +62,7 @@ const TUTORIAL: Record<string, { steps: string[]; note?: string }> = {
       "Dans le menu, va sur « Incoming Webhooks » et active l'option.",
       "Clique « Add New Webhook to Workspace », choisis le canal destinataire, autorise.",
       "Slack affiche une URL https://hooks.slack.com/services/T…/B…/xxx. Copie-la.",
-      "Colle-la ci-dessus, clique « Lier », puis « Tester ».",
+      "Colle-la dans le champ au-dessus, clique « Relier », puis « Tester ».",
     ],
     note: "L'URL donne le droit d'écrire dans ce canal : traite-la comme un mot de passe.",
   },
@@ -71,14 +72,14 @@ const TUTORIAL: Record<string, { steps: string[]; note?: string }> = {
       "Va dans « Intégrations » puis « Webhooks » et clique « Nouveau webhook ».",
       "Donne-lui un nom (Gardiave), choisis le salon, puis « Copier l'URL du webhook ».",
       "C'est l'option la plus rapide : aucun compte d'entreprise n'est nécessaire.",
-      "Colle-la ci-dessus, clique « Lier », puis « Tester ».",
+      "Colle-la dans le champ au-dessus, clique « Relier », puis « Tester ».",
     ],
     note: "Si tu veux juste prouver que le gateway fonctionne, c'est ce canal qui prend trente secondes.",
   },
   mail: {
     steps: [
       "Choisis un relais SMTP : Brevo (300 mails/jour gratuits) ou Resend.",
-      "Copie son serveur, son port, ton identifiant et ton mot de passe dans le formulaire ci-dessus.",
+      "Copie son serveur, son port, ton identifiant et ton mot de passe dans le formulaire au-dessus.",
       "Renseigne l'expéditeur et les destinataires, puis « Enregistrer » et « Tester ».",
       "Ajoute SPF, DKIM et DMARC sur ton domaine, sinon les mails partent en spam.",
     ],
@@ -93,7 +94,6 @@ export function ChannelsView() {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [messages, setMessages] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState("");
-  const [openTutorial, setOpenTutorial] = useState<string | null>(null);
 
   const load = () =>
     getChannels()
@@ -111,7 +111,7 @@ export function ChannelsView() {
       await action();
       await load();
     } catch (e) {
-      setMessages((m) => ({ ...m, [key]: `échec : ${(e as Error).message}` }));
+      setMessages((m) => ({ ...m, [key]: `Échec : ${(e as Error).message}` }));
     } finally {
       setBusy("");
     }
@@ -119,61 +119,55 @@ export function ChannelsView() {
 
   const test = async (key: string) => {
     const receipt = (await testChannel(key)).receipts[0];
-    setMessages((m) => ({ ...m, [key]: receipt?.ok ? "test envoyé, vérifie le canal" : `échec : ${receipt?.detail}` }));
+    setMessages((m) => ({ ...m, [key]: receipt?.ok ? "Test envoyé, vérifie le canal." : `Échec : ${receipt?.detail}` }));
   };
 
   return (
-    <div className="channels">
-      <header className="page-head">
-        <div>
-          <h2>Canaux de notification</h2>
-          <p>Un message par techno et par vague. Un canal qui échoue est relancé au cycle suivant.</p>
-        </div>
-      </header>
+    <div className="page">
+      <PageHead title="Canaux">
+        Un message par techno et par vague. Un canal qui échoue est relancé au cycle suivant. Les URL et les mots
+        de passe sont chiffrés en base et jamais réaffichés.
+      </PageHead>
       {error && <p className="error">{error}</p>}
 
-      <div className="channel-grid">
+      <div>
         {channels.map((channel) => (
-          <article key={channel.key} className={`channel${channel.key === "mail" ? " email-channel" : ""}${channel.linked ? " linked" : ""}`}>
+          <article key={channel.key} className="panel channel">
             <header>
               <span className="channel-logo">{ICONS[channel.key]}</span>
-              <div>
-                <h3>{channel.label}</h3>
-                <span className={channel.active ? "pill on" : "pill"}>
-                  {channel.active ? "actif" : channel.linked ? "relié mais écarté par NOTIFY_CHANNELS" : "non relié"}
-                  {channel.linked && channel.source === "env" && " · .env"}
-                </span>
-              </div>
+              <h2>{channel.label}</h2>
+              <span className={channel.active ? "tag on" : "tag"}>
+                {channel.active ? "actif" : channel.linked ? "relié mais écarté par NOTIFY_CHANNELS" : "non relié"}
+                {channel.linked && channel.source === "env" && ", depuis .env"}
+              </span>
             </header>
-            <p className="channel-hint">{channel.hint}</p>
+            <p className="dim">{channel.hint}</p>
             {channel.broken && (
               <p className="error">Lien illisible : la clé de chiffrement a changé. Colle à nouveau l'URL.</p>
             )}
 
             {channel.kind === "webhook" && (
-              <div className="channel-form">
+              <div className="row">
                 <input
                   type="password"
                   placeholder="https://…"
                   aria-label={`URL du webhook ${channel.label}`}
                   value={drafts[channel.key] ?? ""}
                   onChange={(e) => setDrafts({ ...drafts, [channel.key]: e.target.value })}
-                                  />
-                <div className="channel-actions">
+                />
                   <button
                     disabled={busy === channel.key || !(drafts[channel.key] ?? "").trim()}
                     onClick={() =>
                       act(channel.key, async () => {
                         await setChannel(channel.key, drafts[channel.key].trim());
                         setDrafts({ ...drafts, [channel.key]: "" });
-                        setMessages((m) => ({ ...m, [channel.key]: "webhook enregistré" }));
+                        setMessages((m) => ({ ...m, [channel.key]: "Webhook enregistré. Lance un test." }));
                       })
                     }
                   >
-                    Lier
+                    Relier
                   </button>
                   <button
-                    className="ghost"
                     disabled={busy === channel.key || !channel.linked}
                     onClick={() => act(channel.key, () => test(channel.key))}
                   >
@@ -181,22 +175,21 @@ export function ChannelsView() {
                   </button>
                   {channel.linked && channel.source === "ui" && (
                     <button
-                      className="ghost danger"
+                      className="danger"
                       disabled={busy === channel.key}
                       onClick={() => act(channel.key, async () => {
                         await clearChannel(channel.key);
-                        setMessages((m) => ({ ...m, [channel.key]: "délié" }));
+                        setMessages((m) => ({ ...m, [channel.key]: "Délié." }));
                       })}
                     >
                       Délier
                     </button>
                   )}
-                </div>
               </div>
             )}
 
             {channel.kind === "smtp" && (
-              <div className="channel-form">
+              <div>
                 <div className="fields">
                   <Field form={smtp} name="SMTP_HOST" label="Serveur" hint="ex. smtp-relay.brevo.com" />
                   <Field form={smtp} name="SMTP_PORT" label="Port" type="number" />
@@ -206,57 +199,28 @@ export function ChannelsView() {
                   <Field form={smtp} name="MAIL_FROM" label="Expéditeur" />
                   <Field form={smtp} name="MAIL_TO" label="Destinataires" hint="séparés par des virgules" />
                 </div>
-                <div className="row-inline wrap">
+                <div className="row">
                   <button disabled={!smtp.dirty} onClick={() => smtp.save().then((ok) => { if (ok) load(); })}>Enregistrer</button>
-                  <button className="ghost" disabled={busy === "mail" || !channel.linked || smtp.dirty}
+                  <button disabled={busy === "mail" || !channel.linked || smtp.dirty}
                     onClick={() => act("mail", () => test("mail"))}>Tester</button>
                   {smtp.error && <span className="error" role="alert">{smtp.error}</span>}
                 </div>
               </div>
             )}
 
-            {messages[channel.key] && <p className="channel-msg">{messages[channel.key]}</p>}
+            {messages[channel.key] && (
+              <p className={messages[channel.key].startsWith("Échec") ? "error" : "good"} role="status">{messages[channel.key]}</p>
+            )}
+            {TUTORIAL[channel.key] && (
+              <details>
+                <summary>Comment relier {channel.label}</summary>
+                <ol>{TUTORIAL[channel.key].steps.map((step) => <li key={step}>{step}</li>)}</ol>
+                {TUTORIAL[channel.key].note && <p className="dim">{TUTORIAL[channel.key].note}</p>}
+              </details>
+            )}
           </article>
         ))}
       </div>
-
-      <section className="tutorial">
-        <h3>Comment connecter chaque canal</h3>
-        <p className="muted">
-          L'URL du webhook est un secret : elle permet d'écrire
-          dans le canal, Gardiave la chiffre en base et ne la réaffiche jamais.
-        </p>
-        <div className="tutorial-list">
-          {channels.map((channel) => {
-            const tuto = TUTORIAL[channel.key];
-            if (!tuto) return null;
-            const open = openTutorial === channel.key;
-            return (
-              <article key={channel.key} className={open ? "tuto-item open" : "tuto-item"}>
-                <button className="tuto-head" aria-expanded={open} onClick={() => setOpenTutorial(open ? null : channel.key)}>
-                  <span className="channel-logo small">{ICONS[channel.key]}</span>
-                  <span className="tuto-name">{channel.label}</span>
-                  <span className="tuto-count">{tuto.steps.length} étapes</span>
-                  <span className="tuto-chevron">{open ? "−" : "+"}</span>
-                </button>
-                {open && (
-                  <div className="tuto-body">
-                    <ol>
-                      {tuto.steps.map((step, index) => (
-                        <li key={step}>
-                          <span className="tuto-num">{index + 1}</span>
-                          <span>{step}</span>
-                        </li>
-                      ))}
-                    </ol>
-                    {tuto.note && <p className="tuto-note">{tuto.note}</p>}
-                  </div>
-                )}
-              </article>
-            );
-          })}
-        </div>
-      </section>
     </div>
   );
 }

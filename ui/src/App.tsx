@@ -8,12 +8,14 @@ import { ChannelsView } from "./ChannelsView";
 import { CveView } from "./CveView";
 import { CycleView } from "./CycleView";
 import { plural } from "./format";
+import { Logo, Menu } from "./parts";
 import { ImportView } from "./ImportView";
 import { LoginDialog, LoginPage } from "./Login";
 import { Link, usePath } from "./router";
 import { RunsView } from "./RunsView";
 import { ThresholdsView } from "./ThresholdsView";
-import VariantB from "./VariantB";
+import { ScopeView } from "./ScopeView";
+import { ThemeButton } from "./theme";
 
 /**
  * Quatre sections, une URL par écran :
@@ -26,7 +28,7 @@ const SECTIONS = [
   { path: "/alertes", label: "Alertes", tabs: [] },
   { path: "/perimetre", label: "Périmètre", tabs: [
     { path: "/perimetre", label: "Familles" },
-    { path: "/perimetre/import", label: "Importer un manifeste" },
+    { path: "/perimetre/import", label: "Importer un fichier" },
   ] },
   { path: "/reglages", label: "Réglages", tabs: [
     { path: "/reglages", label: "Canaux" },
@@ -44,7 +46,7 @@ function Screen({ path, onScopeChange }: { path: string; onScopeChange: () => vo
   const cve = path.match(/^\/cve\/([A-Za-z0-9-]+)$/);
   if (cve) return <CveView key={cve[1]} cveId={cve[1]} />;
   switch (path) {
-    case "/perimetre": return <VariantB onChange={onScopeChange} />;
+    case "/perimetre": return <ScopeView onChange={onScopeChange} />;
     case "/perimetre/import": return <ImportView onChange={onScopeChange} />;
     case "/reglages": return <ChannelsView />;
     case "/reglages/cycle": return <CycleView />;
@@ -78,6 +80,8 @@ export default function App() {
     loadMe();
   }, [loadMe, openLogin]);
 
+  useEffect(() => { document.title = "Gardiave"; }, [path]);
+
   const canRead = me !== null && (me.public_read || me.user !== null);
   useEffect(() => {
     if (canRead) loadScope();
@@ -91,12 +95,13 @@ export default function App() {
     if (ok) await loadMe();
     answer.current(ok);
   };
-  const section = SECTIONS.find((s) => path === s.path || path.startsWith(s.path + "/"));
+  const section = path.startsWith("/cve/") ? SECTIONS[0]
+    : SECTIONS.find((s) => path === s.path || path.startsWith(s.path + "/"));
 
   return (
     <div className="app">
       <header className="topbar">
-        <Link className="brand-link" to="/alertes" aria-label="Gardiave"><span className="caret">&gt;</span><span className="word">gardiave</span></Link>
+        <Link className="home" to="/alertes"><Logo />Gardiave</Link>
         <nav className="mainnav" aria-label="Sections">
           {SECTIONS.map((s) => (
             <Link key={s.path} to={s.path} className={s === section ? "tab active" : "tab"}
@@ -104,32 +109,30 @@ export default function App() {
           ))}
         </nav>
         <div className="topbar-right">
-          <a className="export-link" href="/export.md" title="Rapport Markdown">.md</a>
-          <a className="export-link" href="/export.pdf" title="Rapport PDF">.pdf</a>
           {scope !== null && (
-            <Link className="scope-badge" to="/perimetre">
-              {scope > 0 ? `${plural(scope, "techno")} surveillée${scope > 1 ? "s" : ""}` : "périmètre vide"}
+            <Link className="scope" to="/perimetre">
+              {scope > 0 ? `${plural(scope, "techno")} surveillée${scope > 1 ? "s" : ""}` : "Périmètre vide"}
             </Link>
           )}
+          <ThemeButton />
           {me.user ? (
-            <button className="ghost session" title="Se déconnecter"
-              onClick={() => logout().then(loadMe)}><span className="who">{me.user.name} · </span>quitter</button>
-          ) : (
-            <button className="ghost session" onClick={openLogin}>Se connecter</button>
-          )}
+            <Menu label="Mon compte" text={me.user.name}>
+              <button onClick={() => logout().then(loadMe)}>Se déconnecter</button>
+            </Menu>
+          ) : <button onClick={openLogin}>Se connecter</button>}
         </div>
       </header>
 
       {!me.writable && (
-        <p className="banner warn">
+        <p className="banner">
           Lecture seule : définis <code>ADMIN_PASSWORD</code> dans le fichier .env pour pouvoir modifier.
         </p>
       )}
 
       <main>
         {section && section.tabs.length > 0 && (
-          <nav className="subtabs-bar subtabs" aria-label={section.label}>
-            {section.tabs.map((t) => (
+          <nav className="subtabs" aria-label={section.label}>
+            {section.tabs.filter((t) => t.path !== "/reglages/comptes" || me.user?.role === "admin").map((t) => (
               <Link key={t.path} to={t.path} className={path === t.path ? "subtab on" : "subtab"}
                 aria-current={path === t.path ? "page" : undefined}>{t.label}</Link>
             ))}

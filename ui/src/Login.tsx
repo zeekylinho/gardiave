@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { login } from "./api";
+import { Logo } from "./parts";
 
 function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel?: () => void }) {
   const [username, setUsername] = useState("admin");
@@ -24,20 +25,20 @@ function LoginForm({ onDone, onCancel }: { onDone: () => void; onCancel?: () => 
 
   return (
     <form className="login" onSubmit={submit}>
-      <h2><span className="caret">&gt;</span>connexion</h2>
-      <label>
+      <h1><Logo />Gardiave</h1>
+      <label className="field">
         Identifiant
         <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} autoComplete="username" />
       </label>
-      <label>
+      <label className="field">
         Mot de passe
         <input type="password" value={password} onChange={(e) => setPassword(e.target.value)}
           autoComplete="current-password" autoFocus />
       </label>
       {error && <p className="error" role="alert">{error}</p>}
-      <div className="row-inline">
+      <div className="row">
         <button className="primary" disabled={busy || !password}>Se connecter</button>
-        {onCancel && <button type="button" className="ghost" onClick={onCancel}>Annuler</button>}
+        {onCancel && <button type="button" className="link" onClick={onCancel}>Annuler</button>}
       </div>
     </form>
   );

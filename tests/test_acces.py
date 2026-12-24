@@ -203,3 +203,14 @@ def test_une_cle_dediee_laisse_changer_le_mot_de_passe(monkeypatch):
 def test_cycle_deja_en_cours(api):
     with scheduler.CYCLE_LOCK:
         assert api.post("/cycle/run", headers=ADMIN).status_code == 409
+
+
+def test_erreur_de_reglage_parle_comme_l_interface():
+    """L'écran affiche des pourcentages et des jours, l'erreur aussi."""
+    from app import settings
+    for values, message in (({"EPSS_P0": 1.5}, "Risque EPSS de P0 : doit être compris entre 0 et 100 %"),
+                            ({"NEW_WINDOW_HOURS": 1}, "Fenêtre d'alerte : doit être compris entre 1 et 365 jours"),
+                            ({"CVSS_P0": ""}, "Gravité CVSS de P0 : un nombre est attendu")):
+        with pytest.raises(ValueError) as err:
+            settings.clean(values)
+        assert str(err.value) == message

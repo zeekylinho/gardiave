@@ -2,6 +2,7 @@ import { useState } from "react";
 import { addEntries, detectInventory } from "./api";
 import type { Watchable } from "./api";
 import { plural } from "./format";
+import { PageHead } from "./parts";
 import { Link } from "./router";
 
 const FORMATS = ["requirements.txt", "package.json", "composer.json", "go.mod", "Gemfile", "inventaire.csv"];
@@ -53,19 +54,14 @@ export function ImportView({ onChange }: { onChange: () => void }) {
   };
 
   return (
-    <div className="import">
-      <header className="page-head">
-        <div>
-          <h2>Importer ce que tu utilises vraiment</h2>
-          <p>
-            Un fichier de dépendances, ou un CSV de ton parc avec les colonnes <code>techno</code> et{" "}
-            <code>version</code>. Rien n'est ajouté avant ta validation.
-          </p>
-        </div>
-      </header>
+    <div className="page">
+      <PageHead title="Importer un fichier">
+        Un fichier de dépendances, ou un CSV de ton parc avec les colonnes <code>techno</code> et{" "}
+        <code>version</code>. Rien n'est ajouté avant ta validation.
+      </PageHead>
 
-      <div className="row-inline wrap">
-        <label className="file-btn">
+      <div className="row">
+        <label className="btn file">
           Choisir un fichier
           <input type="file" accept=".txt,.json,.mod,.csv,Gemfile" onChange={async (e) => {
             const file = e.target.files?.[0];
@@ -86,21 +82,21 @@ export function ImportView({ onChange }: { onChange: () => void }) {
         onChange={(e) => { setContent(e.target.value); setItems(null); }} />
 
       {error && <p className="error" role="alert">{error}</p>}
-      {message && <p className="ok" role="status">{message} <Link to="/perimetre">Voir le périmètre</Link></p>}
+      {message && <p className="good" role="status">{message} <Link to="/perimetre">Voir le périmètre</Link></p>}
 
       {items && (
-        <section className="panel-2">
-          <h3>{plural(usable.length, "entrée")} surveillable{usable.length > 1 ? "s" : ""} sur {items.length}</h3>
+        <section className="panel">
+          <h2>{plural(usable.length, "entrée")} surveillable{usable.length > 1 ? "s" : ""} sur {items.length}</h2>
           <ul className="detected">
             {items.map((i) => (
               <li key={i.entry ?? i.label} className={i.entry ? "" : "off"}>
                 <label>
                   <input type="checkbox" disabled={!i.entry} checked={!!i.entry && !skipped.has(i.entry)}
                     onChange={() => toggle(i.entry!)} />
-                  <span className="mono">{i.label}</span>
+                  <span>{i.label}</span>
                 </label>
-                <span className="mono muted">{i.version ?? i.reason ?? "toutes versions"}</span>
-                <span className="muted">{KIND[i.kind]}</span>
+                <span className="dim">{i.version ?? i.reason ?? "toutes versions"}</span>
+                <span className="dim">{KIND[i.kind]}</span>
               </li>
             ))}
           </ul>

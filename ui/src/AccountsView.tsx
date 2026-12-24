@@ -3,6 +3,7 @@ import type { FormEvent } from "react";
 import { createUser, deleteUser, getUsers } from "./api";
 import type { Account } from "./api";
 import { formatDate } from "./format";
+import { PageHead } from "./parts";
 
 const EMPTY = { username: "", display_name: "", password: "", role: "member" };
 
@@ -33,31 +34,28 @@ export function AccountsView() {
   };
 
   return (
-    <div className="cycle">
-      <header className="page-head">
-        <div>
-          <h2>Comptes</h2>
-          <p>Un membre traite les alertes. Un administrateur règle aussi le périmètre, les canaux et les seuils.</p>
-        </div>
-      </header>
+    <div className="page">
+      <PageHead title="Comptes">
+        Un membre traite les alertes. Un administrateur règle aussi le périmètre, les canaux et les seuils.
+      </PageHead>
       {error && <p className="error" role="alert">{error}</p>}
       {accounts && (
         <>
           <ul className="accounts">
-            <li><strong>admin</strong><span className="muted">administrateur, mot de passe dans le fichier .env</span></li>
+            <li><strong>admin</strong><span className="dim">administrateur, mot de passe dans le fichier .env</span></li>
             {accounts.map((a) => (
               <li key={a.username}>
                 <strong>{a.display_name}</strong>
-                <span className="muted">
+                <span className="dim">
                   {a.username}, {a.role === "admin" ? "administrateur" : "membre"}, depuis le {formatDate(a.created_at)}
                 </span>
-                <button className="ghost danger" onClick={() =>
+                <button className="danger" onClick={() =>
                   window.confirm(`Supprimer le compte ${a.username} ?`) && run(() => deleteUser(a.username))}>Supprimer</button>
               </li>
             ))}
           </ul>
-          <form className="panel-2" onSubmit={submit}>
-            <h3>Ajouter un compte</h3>
+          <form className="panel" onSubmit={submit}>
+            <h2>Ajouter un compte</h2>
             <div className="fields">
               <label className="field"><span>Nom affiché</span>
                 <input type="text" value={draft.display_name} onChange={(e) => setDraft({ ...draft, display_name: e.target.value })} /></label>
