@@ -18,3 +18,11 @@ export function formatDate(raw: string | null | undefined, time = false): string
     ...(time ? { hour: "2-digit", minute: "2-digit" } : {}),
   });
 }
+
+export type Severity = "critical" | "high" | "medium" | "low" | "none";
+
+/** Les paliers officiels du CVSS. Ce sont eux qui colorent les cartes, ici et dans Teams. */
+export function severity(cvss: number | null): Severity {
+  if (cvss === null) return "none";
+  return cvss >= 9 ? "critical" : cvss >= 7 ? "high" : cvss >= 4 ? "medium" : "low";
+}

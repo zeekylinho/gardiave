@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { severity } from "./format";
 import type { Priority } from "./types";
 
 export function Logo() {
@@ -27,7 +28,7 @@ export function Score({ cvss, priority, kev, done, big }: {
   cvss: number | null; priority: Priority; kev: boolean; done?: boolean; big?: boolean;
 }) {
   return (
-    <div className={`score ${done ? "done" : priority.toLowerCase()}${big ? " big" : ""}`}>
+    <div className={`score ${done ? "done" : severity(cvss)}${big ? " big" : ""}`}>
       <strong aria-label={cvss === null ? "CVSS non évalué" : `CVSS ${cvss.toFixed(1)}`}>
         {cvss === null ? "?" : cvss.toFixed(1)}
       </strong>

@@ -279,8 +279,8 @@ Four sections, one URL per screen:
   *Comptes*.
 - **Journal**: *Avis éditeurs*, flagged when they mention your scope, and *Cycles*.
 
-Navy by default, with a light theme one click away (kept per browser). Yellow means P0, light
-blue means P1, red is kept for failures. Fonts (Big Shoulders, Archivo, both OFL) are bundled:
+Navy by default, with a light theme one click away (kept per browser). Cards follow the CVSS
+scale: red from 9, orange from 7, yellow from 4, light blue below. Montserrat (OFL) is bundled:
 the UI makes no external request.
 
 ### Responsive

@@ -28,7 +28,7 @@
 - **Conventions** :
   - Les seuils viennent de `app/config.py` et du `.env` (`EPSS_P0`, `CVSS_P0`, `CVE_MATURE_HOURS`, `NEW_WINDOW_HOURS`), jamais de constantes recopiées dans le code métier.
   - Vocabulaire du domaine : voir `GLOSSARY.md`. On dit une **alerte**, pas un « signal » ou une « notification ».
-  - Couleurs : le jaune plein veut dire P0, le bleu clair P1, le rouge une panne. Passer par les variables de `styles.css`, qui existent en sombre et en clair.
+  - Couleurs : une carte suit le palier CVSS (`severity()` dans `format.ts`) : rouge dès 9, orange dès 7, jaune dès 4, bleu clair en dessous. Passer par les variables de `styles.css`, qui existent en sombre et en clair.
   - Les commentaires et libellés d'interface sont en français, le README est en anglais.
   - Toute nouvelle règle de scoring se teste dans `tests/test_scoring.py` avant de toucher au pipeline.
 
