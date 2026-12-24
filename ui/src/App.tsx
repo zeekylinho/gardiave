@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AccountsView } from "./AccountsView";
+import { AdminView } from "./AdminView";
 import { AdvisoriesView } from "./AdvisoriesView";
 import { AlertsView } from "./AlertsView";
 import { getInventory, getMe, logout, onLoginNeeded } from "./api";
@@ -8,7 +9,7 @@ import { ChannelsView } from "./ChannelsView";
 import { CveView } from "./CveView";
 import { CycleView } from "./CycleView";
 import { plural } from "./format";
-import { Logo, Menu } from "./parts";
+import { Logo, Menu, PageHead } from "./parts";
 import { ImportView } from "./ImportView";
 import { LoginDialog, LoginPage } from "./Login";
 import { Link, usePath } from "./router";
@@ -21,8 +22,8 @@ import { ThemeButton } from "./theme";
  * Quatre sections, une URL par écran :
  *   Alertes   ce qui est tombé, et ce qu'on en fait
  *   Périmètre ce que je surveille
- *   Réglages  comment ça tourne
  *   Journal   ce qui s'est passé
+ *   Admin     comment ça tourne et qui y travaille, réservé aux administrateurs
  */
 const SECTIONS = [
   { path: "/alertes", label: "Alertes", tabs: [] },
@@ -30,31 +31,33 @@ const SECTIONS = [
     { path: "/perimetre", label: "Familles" },
     { path: "/perimetre/import", label: "Importer un fichier" },
   ] },
-  { path: "/reglages", label: "Réglages", tabs: [
-    { path: "/reglages", label: "Canaux" },
-    { path: "/reglages/cycle", label: "Cycle et horaires" },
-    { path: "/reglages/seuils", label: "Seuils" },
-    { path: "/reglages/comptes", label: "Comptes" },
-  ] },
   { path: "/journal", label: "Journal", tabs: [
     { path: "/journal", label: "Avis éditeurs" },
     { path: "/journal/cycles", label: "Cycles" },
   ] },
+  { path: "/admin", label: "Admin", tabs: [
+    { path: "/admin", label: "Vue d'ensemble" },
+    { path: "/admin/comptes", label: "Comptes" },
+    { path: "/admin/canaux", label: "Canaux" },
+    { path: "/admin/cycle", label: "Cycle et horaires" },
+    { path: "/admin/seuils", label: "Seuils" },
+  ] },
 ];
 
-function Screen({ path, onScopeChange }: { path: string; onScopeChange: () => void }) {
+function Screen({ path, admin, onScopeChange }: { path: string; admin: boolean; onScopeChange: () => void }) {
   const cve = path.match(/^\/cve\/([A-Za-z0-9-]+)$/);
-  if (cve) return <CveView key={cve[1]} cveId={cve[1]} />;
+  if (cve) return <CveView key={cve[1]} cveId={cve[1]} admin={admin} />;
   switch (path) {
     case "/perimetre": return <ScopeView onChange={onScopeChange} />;
     case "/perimetre/import": return <ImportView onChange={onScopeChange} />;
-    case "/reglages": return <ChannelsView />;
-    case "/reglages/cycle": return <CycleView />;
-    case "/reglages/seuils": return <ThresholdsView />;
-    case "/reglages/comptes": return <AccountsView />;
+    case "/admin": return <AdminView />;
+    case "/admin/comptes": return <AccountsView />;
+    case "/admin/canaux": return <ChannelsView />;
+    case "/admin/cycle": return <CycleView />;
+    case "/admin/seuils": return <ThresholdsView />;
     case "/journal": return <AdvisoriesView />;
     case "/journal/cycles": return <RunsView />;
-    default: return <AlertsView />;
+    default: return <AlertsView admin={admin} />;
   }
 }
 
@@ -98,12 +101,14 @@ export default function App() {
   const section = path.startsWith("/cve/") ? SECTIONS[0]
     : SECTIONS.find((s) => path === s.path || path.startsWith(s.path + "/"));
 
+  const admin = me.user?.role === "admin";
+  const locked = section?.path === "/admin" && !admin;
   return (
     <div className="app">
       <header className="topbar">
         <Link className="home" to="/alertes"><Logo />Gardiave</Link>
         <nav className="mainnav" aria-label="Sections">
-          {SECTIONS.map((s) => (
+          {SECTIONS.filter((s) => s.path !== "/admin" || me.user?.role !== "member").map((s) => (
             <Link key={s.path} to={s.path} className={s === section ? "tab active" : "tab"}
               aria-current={s === section ? "page" : undefined}>{s.label}</Link>
           ))}
@@ -130,15 +135,22 @@ export default function App() {
       )}
 
       <main>
-        {section && section.tabs.length > 0 && (
+        {section && section.tabs.length > 0 && !locked && (
           <nav className="subtabs" aria-label={section.label}>
-            {section.tabs.filter((t) => t.path !== "/reglages/comptes" || me.user?.role === "admin").map((t) => (
+            {section.tabs.map((t) => (
               <Link key={t.path} to={t.path} className={path === t.path ? "subtab on" : "subtab"}
                 aria-current={path === t.path ? "page" : undefined}>{t.label}</Link>
             ))}
           </nav>
         )}
-        <Screen path={path} onScopeChange={loadScope} />
+        {locked ? (
+          <div className="page">
+            <PageHead title="Réservé aux administrateurs"
+              actions={!me.user && <button className="primary" onClick={openLogin}>Se connecter</button>}>
+              {me.user ? "Ton compte traite les alertes. Demande à un administrateur pour le reste." : "Connecte-toi avec un compte administrateur."}
+            </PageHead>
+          </div>
+        ) : <Screen path={path} admin={admin} onScopeChange={loadScope} />}
       </main>
       {asking && <LoginDialog onClose={closeLogin} />}
     </div>

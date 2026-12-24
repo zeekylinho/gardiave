@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getUsers } from "./api";
 import type { ReactNode } from "react";
 import { severity } from "./format";
 import type { Priority } from "./types";
@@ -67,6 +68,27 @@ export function Menu({ label, text, children }: { label: string; text?: string; 
         )}
       </button>
       {open && <div className="menu-list" onClick={() => setOpen(false)}>{children}</div>}
+    </div>
+  );
+}
+
+/** Confier une alerte : un bouton par compte. */
+export function AssignForm({ onAssign, onCancel }: { onAssign: (username: string) => void; onCancel: () => void }) {
+  const [people, setPeople] = useState<{ username: string; name: string }[]>([{ username: "admin", name: "admin" }]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    getUsers().then((d) => setPeople((admin) =>
+      [...d.users.map((u) => ({ username: u.username, name: u.display_name || u.username })), admin[0]]))
+      .catch((e: Error) => setError(e.message));
+  }, []);
+  return (
+    <div className="ignore">
+      <strong>À qui la confier ?</strong>
+      {error && <p className="error">{error}</p>}
+      <div className="row">
+        {people.map((p) => <button type="button" key={p.username} onClick={() => onAssign(p.username)}>{p.name}</button>)}
+        <button type="button" className="link" onClick={onCancel}>Annuler</button>
+      </div>
     </div>
   );
 }

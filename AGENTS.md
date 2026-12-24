@@ -10,8 +10,8 @@
   - `app/detect.py` : détection de l'inventaire depuis `requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`, CSV.
   - `app/versions.py` : comparaison de la version installée avec les plages affectées.
   - `app/auth.py`, `app/users.py` : sessions, rôles, comptes. `app/settings.py` : réglages modifiables dans l'interface.
-  - `app/api.py` : API FastAPI (inventaire, canaux, alertes, suivi). `app/tracking.py` : états des alertes.
-  - `app/notify/` : `teams.py`, `slack.py`, `discord.py`, `mail.py`.
+  - `app/api.py` : API FastAPI (inventaire, canaux, alertes, suivi). `app/tracking.py` : états des alertes. `app/admin.py` : tableau de bord et trace des actions d'administration (`audit`).
+  - `app/notify/` : `teams.py` (bloc score dessiné par `score_image.py`), `slack.py`, `discord.py`, `mail.py`.
   - `app/cli.py` : `setup`, `init`, `fetch`, `ingest`, `catalog`, `dry-run`, etc.
   - `app/db.py`, `app/config.py` : schéma SQLite et configuration par variable d'environnement.
   - `ui/src` : interface React/Vite. `parts.tsx` porte les éléments partagés (score, menu, motif), `styles.css` les couleurs et les deux thèmes. `ui/dist` est construit dans l'image Docker et reste hors git.
@@ -28,7 +28,7 @@
 - **Conventions** :
   - Les seuils viennent de `app/config.py` et du `.env` (`EPSS_P0`, `CVSS_P0`, `CVE_MATURE_HOURS`, `NEW_WINDOW_HOURS`), jamais de constantes recopiées dans le code métier.
   - Vocabulaire du domaine : voir `GLOSSARY.md`. On dit une **alerte**, pas un « signal » ou une « notification ».
-  - Couleurs : une carte suit le palier CVSS (`severity()` dans `format.ts`) : rouge dès 9, orange dès 7, jaune dès 4, bleu clair en dessous. Passer par les variables de `styles.css`, qui existent en sombre et en clair.
+  - Couleurs : une carte suit le palier CVSS (`severity()` dans `format.ts`) : rouge dès 9, orange dès 7, jaune dès 4, bleu clair en dessous. Passer par les variables de `styles.css`, qui existent en sombre et en clair. `severity()` de `scoring.py` et `score_image.py` reprennent les mêmes paliers et couleurs pour Teams : les changer ensemble.
   - Les commentaires et libellés d'interface sont en français, le README est en anglais.
   - Toute nouvelle règle de scoring se teste dans `tests/test_scoring.py` avant de toucher au pipeline.
 

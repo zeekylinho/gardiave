@@ -1,3 +1,4 @@
+import type { Severity } from "./format";
 import type {
   AlertGroup, CveDetail, FamilyPage, InventoryItem, Overview, RunRow, SourceState, Status, User,
 } from "./types";
@@ -46,6 +47,8 @@ export interface Account {
 export const getUsers = () => request<{ users: Account[] }>("/users");
 export const createUser = (user: { username: string; display_name: string; password: string; role: string }) =>
   request("/users", "POST", user);
+export const updateUser = (username: string, change: { role?: string; password?: string }) =>
+  request(`/users/${encodeURIComponent(username)}`, "PATCH", change);
 export const deleteUser = (username: string) => request(`/users/${encodeURIComponent(username)}`, "DELETE");
 
 // --- alertes --------------------------------------------------------------
@@ -55,7 +58,28 @@ export const getAlertGroups = (status: "open" | "closed") =>
   request<{ groups: AlertGroup[]; total: number }>(`/alerts?grouped=1&limit=500&status=${status}`);
 export const setAlertStatus = (cve_ids: string[], status: Status, note = "") =>
   request("/alerts/status", "POST", { cve_ids, status, note });
+export const assignAlerts = (cve_ids: string[], to: string) =>
+  request("/alerts/assign", "POST", { cve_ids, to });
 export const getCve = (id: string) => request<CveDetail>(`/api/cve/${encodeURIComponent(id)}`);
+
+// --- administration -------------------------------------------------------
+
+export interface AdminOverview {
+  todo: { level: "bad" | "warn" | "info"; text: string; to: string; go: string }[];
+  alerts: { open: number; free: number; severity: Partial<Record<Severity, number>> };
+  median_take_hours: number | null;
+  patched: number;
+  ignored: number;
+  days: number;
+  people: { name: string; role: string | null; open: number; done: number; last_at: string | null }[];
+  channels: Channel[];
+  sources: SourceState[];
+  last_run: string | null;
+  running: boolean;
+  sessions: number;
+  activity: { at: string; by: string | null; action: string; cve_id: string | null; note: string | null }[];
+}
+export const getAdminOverview = () => request<AdminOverview>("/api/admin/overview");
 
 // --- périmètre ------------------------------------------------------------
 

@@ -4,3 +4,4 @@ apscheduler>=3.10
 httpx>=0.27
 python-dotenv>=1.0
 cryptography>=42
+pillow>=11

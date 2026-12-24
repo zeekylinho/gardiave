@@ -89,3 +89,10 @@ def score_value(cve, priority):
     eps = float(epss) if epss is not None else 0.0
     bonus = 1.0 if priority == P0 else 0.0
     return round(base * 10 + eps + bonus, 3)
+
+
+def severity(cvss: float | None) -> str:
+    """Paliers officiels du CVSS. Le meme decoupage que `severity()` dans l'interface."""
+    if cvss is None:
+        return "none"
+    return "critical" if cvss >= 9 else "high" if cvss >= 7 else "medium" if cvss >= 4 else "low"

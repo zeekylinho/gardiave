@@ -10,14 +10,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (advisories, auth, channels, config, db, detect, export, incremental,
+from . import (admin, advisories, auth, channels, config, db, detect, export, incremental,
                pipeline, scheduler, settings, tracking, users, util, versions)
 
 APP_DIR = Path(__file__).resolve().parent
 UI_DIST = APP_DIR.parent / "ui" / "dist"
 
 # Ecrans de l'interface : le serveur rend la meme page, le navigateur lit l'URL.
-UI_PATHS = ("/alertes", "/perimetre", "/reglages", "/journal")
+UI_PATHS = ("/alertes", "/perimetre", "/journal", "/admin")
 
 
 def _looks_like_garbage(vendor_n: str) -> bool:
@@ -76,6 +76,13 @@ def _text(payload: dict, key: str, limit: int = 500) -> str:
     return value.strip()[:limit] if isinstance(value, str) else ""
 
 
+def _some(names: list[str], verb: str) -> str:
+    """« php, nginx ajoutés » ou « 42 entrées ajoutées » : le journal reste lisible."""
+    if len(names) > 3:
+        return "%d entrées %ses" % (len(names), verb)
+    return "%s %s%s" % (", ".join(names), verb, "s" if len(names) > 1 else "")
+
+
 class InventoryPayload(BaseModel):
     technos: list[str] = Field(default_factory=list, description="labels `vendor` ou `vendor:product`")
 
@@ -127,17 +134,19 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/users", dependencies=[Depends(require_admin)])
-    def users_create(payload: dict):
+    @app.post("/users")
+    def users_create(payload: dict, user: dict = Depends(require_admin)):
         username = _text(payload, "username", 60).lower()
         password = payload.get("password")
         if not username or username == "admin":
             raise HTTPException(status_code=400, detail="identifiant vide ou réservé")
         con = db.connect()
         try:
-            return users.create_user(con, username, password if isinstance(password, str) else "",
+            made = users.create_user(con, username, password if isinstance(password, str) else "",
                                      display_name=_text(payload, "display_name", 80),
                                      role=_text(payload, "role") or "member")
+            admin.record(con, user, "compte %s créé" % username)
+            return made
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         except sqlite3.IntegrityError:
@@ -145,15 +154,44 @@ def create_app():
         finally:
             con.close()
 
-    @app.delete("/users/{username}", dependencies=[Depends(require_admin)])
-    def users_delete(username: str):
+    @app.delete("/users/{username}")
+    def users_delete(username: str, user: dict = Depends(require_admin)):
         con = db.connect()
         try:
             if not users.delete_user(con, username):
                 raise HTTPException(status_code=404, detail="compte inconnu")
             con.execute("DELETE FROM sessions WHERE username=?", (username.strip().lower(),))
-            con.commit()
+            admin.record(con, user, "compte %s supprimé" % username)
             return {"ok": True}
+        finally:
+            con.close()
+
+    @app.patch("/users/{username}")
+    def users_update(username: str, payload: dict, user: dict = Depends(require_admin)):
+        """Change le role ou le mot de passe d'un compte, et ferme ses sessions."""
+        role = _text(payload, "role")
+        password = payload.get("password") if isinstance(payload.get("password"), str) else ""
+        if not role and not password:
+            raise HTTPException(status_code=400, detail="rien à changer")
+        con = db.connect()
+        try:
+            if not users.update_user(con, username, role, password):
+                raise HTTPException(status_code=404, detail="compte inconnu")
+            if role:
+                admin.record(con, user, "%s devient %s" % (username, "administrateur" if role == "admin" else "membre"))
+            if password:
+                admin.record(con, user, "mot de passe de %s changé" % username)
+            return {"ok": True}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        finally:
+            con.close()
+
+    @app.get("/api/admin/overview", dependencies=[Depends(require_admin)])
+    def admin_overview():
+        con = db.connect()
+        try:
+            return admin.overview(con)
         finally:
             con.close()
 
@@ -218,8 +256,8 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/inventory/items", dependencies=[Depends(require_admin)])
-    def inventory_add(payload: dict):
+    @app.post("/inventory/items")
+    def inventory_add(payload: dict, user: dict = Depends(require_admin)):
         """Ajoute des entrees : `{"items": [{"entry": "family:php", "version": "8.3.30"}]}`."""
         items = payload.get("items")
         if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
@@ -231,18 +269,18 @@ def create_app():
                 if not util.normalize(entry):
                     raise HTTPException(status_code=400, detail="entrée vide")
                 _watch(con, entry, _text(item, "version", 60) or None)
-            con.commit()
+            admin.record(con, user, "périmètre : %s" % _some([_text(i, "entry", 80) for i in items], "ajouté"))
             return {"added": len(items), "inventory_size": len(scheduler.watch_list(con))}
         finally:
             con.close()
 
-    @app.post("/inventory/remove", dependencies=[Depends(require_admin)])
-    def inventory_remove(payload: dict):
+    @app.post("/inventory/remove")
+    def inventory_remove(payload: dict, user: dict = Depends(require_admin)):
         entries = [e for e in payload.get("entries") or [] if isinstance(e, str)]
         con = db.connect()
         try:
             con.executemany("DELETE FROM inventory WHERE techno=?", [(e,) for e in entries])
-            con.commit()
+            admin.record(con, user, "périmètre : %s" % _some(entries, "retiré"))
             return {"removed": len(entries), "inventory_size": len(scheduler.watch_list(con))}
         finally:
             con.close()
@@ -261,8 +299,8 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/inventory/convert", dependencies=[Depends(require_admin)])
-    def inventory_convert():
+    @app.post("/inventory/convert")
+    def inventory_convert(user: dict = Depends(require_admin)):
         """Remplace les editeurs coches par l'ancienne version par les familles visees.
 
         Avant, cocher PHP ecrivait 72 editeurs entiers. Une famille nommee est
@@ -278,14 +316,14 @@ def create_app():
             for key in found:
                 _watch(con, "family:" + key)
             con.executemany("DELETE FROM inventory WHERE techno=?", [(v,) for v in replaced])
-            con.commit()
+            admin.record(con, user, "périmètre : %d éditeurs convertis en familles" % len(replaced))
             return {"families": sorted(b["label"] for b in found.values()), "replaced": len(replaced),
                     "kept": len(raw - replaced)}
         finally:
             con.close()
 
-    @app.put("/inventory", dependencies=[Depends(require_admin)])
-    def put_inventory(payload: InventoryPayload):
+    @app.put("/inventory")
+    def put_inventory(payload: InventoryPayload, user: dict = Depends(require_admin)):
         from .util import normalize
 
         cleaned, rejected = [], []
@@ -307,7 +345,7 @@ def create_app():
             con.execute("DELETE FROM inventory")
             con.executemany("INSERT OR IGNORE INTO inventory (techno, added_at) VALUES (?, datetime('now'))",
                             [(label,) for label in cleaned])
-            con.commit()
+            admin.record(con, user, "périmètre remplacé : %d entrées" % len(cleaned))
             return {"saved": len(cleaned), "rejected": rejected, "technos": cleaned}
         finally:
             con.close()
@@ -407,8 +445,8 @@ def create_app():
                 "categories": [{"key": k, "label": lbl, "description": desc,
                                 "count": counts.get(k, 0)} for k, lbl, desc in CATEGORIES]}
 
-    @app.post("/families/{key:path}", dependencies=[Depends(require_admin)])
-    def toggle_family(key: str, payload: dict):
+    @app.post("/families/{key:path}")
+    def toggle_family(key: str, payload: dict, user: dict = Depends(require_admin)):
         """Coche ou decoche une famille.
 
         L'inventaire retient la famille, pas ses editeurs : cocher Office
@@ -425,7 +463,7 @@ def create_app():
                 _watch(con, "family:" + key)
             else:
                 con.execute("DELETE FROM inventory WHERE techno=?", ("family:" + key,))
-            con.commit()
+            admin.record(con, user, "périmètre : %s %s" % (bucket["label"], "ajouté" if watch else "retiré"))
             saved = con.execute("SELECT COUNT(*) FROM inventory").fetchone()[0]
             return {"ok": True, "family": key, "watched": watch,
                     "vendors": bucket["vendors"], "saved": saved}
@@ -433,7 +471,7 @@ def create_app():
             con.close()
 
     # ---- configuration des canaux ----------------------------------------
-    @app.get("/channels")
+    @app.get("/channels", dependencies=[Depends(require_admin)])
     def channels_list():
         con = db.connect()
         try:
@@ -441,8 +479,8 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/channels/{key}", dependencies=[Depends(require_admin)])
-    def channels_set(key: str, payload: dict):
+    @app.post("/channels/{key}")
+    def channels_set(key: str, payload: dict, user: dict = Depends(require_admin)):
         con = db.connect()
         try:
             webhook = _text(payload, "webhook", 2000)
@@ -453,17 +491,19 @@ def create_app():
                                     detail="le webhook doit être une URL https")
             channels.set_channel(con, key, webhook)
             channels.apply_to_config(con)
+            admin.record(con, user, "canal %s relié" % key)
             return {"ok": True, "key": key, "linked": True}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         finally:
             con.close()
 
-    @app.delete("/channels/{key}", dependencies=[Depends(require_admin)])
-    def channels_clear(key: str):
+    @app.delete("/channels/{key}")
+    def channels_clear(key: str, user: dict = Depends(require_admin)):
         con = db.connect()
         try:
             channels.clear_channel(con, key)
+            admin.record(con, user, "canal %s délié" % key)
             return {"ok": True, "key": key, "linked": False}
         finally:
             con.close()
@@ -503,12 +543,14 @@ def create_app():
         finally:
             con.close()
 
-    @app.post("/cycle/schedule", dependencies=[Depends(require_admin)])
-    def cycle_set_schedule(payload: dict):
+    @app.post("/cycle/schedule")
+    def cycle_set_schedule(payload: dict, user: dict = Depends(require_admin)):
         con = db.connect()
         try:
             key = channels.set_schedule(con, _text(payload, "schedule"))
             rescheduled = scheduler.reschedule(key)
+            admin.record(con, user, "fréquence de collecte : %s"
+                         % {k: label for k, label, _ in channels.SCHEDULES}[key].lower())
             return {"ok": True, "schedule": key, "rescheduled": rescheduled}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
@@ -523,15 +565,20 @@ def create_app():
         return {"started": True, "background": background}
 
     # ---- reglages --------------------------------------------------------
-    @app.get("/settings")
+    @app.get("/settings", dependencies=[Depends(require_admin)])
     def settings_get():
         return {"values": settings.current()}
 
-    @app.put("/settings", dependencies=[Depends(require_admin)])
-    def settings_put(payload: dict):
+    @app.put("/settings")
+    def settings_put(payload: dict, user: dict = Depends(require_admin)):
         con = db.connect()
         try:
+            before = settings.current()
             values = settings.save(con, payload)
+            changed = [settings.LABELS.get(k, k) for k in payload
+                       if k in settings.SECRETS or before.get(k) != values.get(k)]
+            if changed:
+                admin.record(con, user, "réglages : %s" % ", ".join(changed))
             scheduler.reschedule(channels.get_schedule(con))
             return {"values": values}
         except ValueError as exc:
@@ -587,6 +634,24 @@ def create_app():
         finally:
             con.close()
 
+    @app.post("/alerts/assign")
+    def alerts_assign(payload: dict, user: dict = Depends(require_admin)):
+        """Confie une ou plusieurs alertes a un compte."""
+        ids = [c.upper() for c in payload.get("cve_ids") or [] if isinstance(c, str)]
+        con = db.connect()
+        try:
+            names = {u["username"]: u["display_name"] or u["username"] for u in users.list_users(con)}
+            owner = {"admin": "admin", **names}.get(_text(payload, "to", 60).lower())
+            if owner is None:
+                raise HTTPException(status_code=404, detail="compte inconnu")
+            known = {r["cve_id"] for r in con.execute(
+                "SELECT cve_id FROM alerts WHERE cve_id IN (%s)" % ",".join("?" for _ in ids), ids)}
+            if not ids or set(ids) - known:
+                raise HTTPException(status_code=404, detail="alerte inconnue")
+            return {"items": [tracking.assign(con, c, owner, user["name"]) for c in ids]}
+        finally:
+            con.close()
+
     @app.post("/alerts/{cve_id}/status")
     def alert_set_status(cve_id: str, payload: dict, user: dict = Depends(require_member)):
         return alerts_set_status({**payload, "cve_ids": [cve_id]}, user)["items"][0]
@@ -602,8 +667,8 @@ def create_app():
             raise HTTPException(status_code=400, detail="contenu vide")
         return {**detect.detect(filename, content), "items": detect.watchable(filename, content)}
 
-    @app.post("/inventory/import", dependencies=[Depends(require_admin)])
-    def inventory_import(payload: dict):
+    @app.post("/inventory/import")
+    def inventory_import(payload: dict, user: dict = Depends(require_admin)):
         """Ajoute au perimetre tout ce qu'un manifeste permet de surveiller."""
         content = _text(payload, "content", 2_000_000)
         filename = _text(payload, "filename") or "requirements.txt"
@@ -612,7 +677,7 @@ def create_app():
         try:
             for item in items:
                 _watch(con, item["entry"], None if item["kind"] == "package" else item["version"])
-            con.commit()
+            admin.record(con, user, "périmètre : %s" % _some([i["entry"] for i in items], "importé"))
             return {"imported": len(items), "entries": [i["entry"] for i in items],
                     "inventory_size": len(scheduler.watch_list(con))}
         finally:

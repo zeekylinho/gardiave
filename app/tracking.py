@@ -70,6 +70,17 @@ def set_status(con, cve_id: str, status: str, by: str = "", note: str = "") -> d
     return {"cve_id": cve_id, "status": status, "by": by, "note": note}
 
 
+def assign(con, cve_id: str, owner: str, by: str) -> dict:
+    """Confie une alerte a quelqu'un : il en devient responsable, l'historique dit qui a decide."""
+    con.execute(
+        "INSERT INTO alert_states (cve_id, status, updated_by, updated_at) VALUES (?, 'en_cours', ?, ?) "
+        "ON CONFLICT(cve_id) DO UPDATE SET status='en_cours', updated_by=excluded.updated_by, "
+        "updated_at=excluded.updated_at", (cve_id, owner, util.iso(util.now_utc())))
+    add_event(con, cve_id, "confiée à %s" % owner, by)
+    con.commit()
+    return {"cve_id": cve_id, "status": "en_cours", "by": owner}
+
+
 def counts(con) -> dict[str, int]:
     rows = con.execute("SELECT status, COUNT(*) AS n FROM alert_states GROUP BY status").fetchall()
     out = {key: 0 for key in STATUS_KEYS}

@@ -1,9 +1,42 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { createUser, deleteUser, getUsers } from "./api";
+import { createUser, deleteUser, getUsers, updateUser } from "./api";
 import type { Account } from "./api";
 import { formatDate } from "./format";
 import { PageHead } from "./parts";
+
+/** Un compte : rôle, mot de passe, suppression. Changer l'un des deux premiers ferme ses sessions. */
+function Row({ account, run }: { account: Account; run: (action: () => Promise<unknown>) => Promise<boolean> }) {
+  const [password, setPassword] = useState<string | null>(null);
+  const { username } = account;
+  return (
+    <li>
+      <span className="who"><strong>{account.display_name}</strong><span className="dim">{username}, depuis le {formatDate(account.created_at)}</span></span>
+      {password === null ? (
+        <>
+          <select aria-label={`Rôle de ${username}`} value={account.role}
+            onChange={(e) => run(() => updateUser(username, { role: e.target.value }))}>
+            <option value="member">Membre</option><option value="admin">Administrateur</option>
+          </select>
+          <button onClick={() => setPassword("")}>Changer le mot de passe</button>
+          <button className="danger" onClick={() =>
+            window.confirm(`Supprimer le compte ${username} ?`) && run(() => deleteUser(username))}>Supprimer</button>
+        </>
+      ) : (
+        <form className="row" onSubmit={async (e) => {
+          e.preventDefault();
+          if (await run(() => updateUser(username, { password }))) setPassword(null);
+        }}>
+          <input type="password" autoFocus required minLength={8} autoComplete="new-password" value={password}
+            placeholder="8 caractères au moins" aria-label={`Nouveau mot de passe de ${username}`}
+            onChange={(e) => setPassword(e.target.value)} />
+          <button className="primary">Enregistrer</button>
+          <button type="button" className="link" onClick={() => setPassword(null)}>Annuler</button>
+        </form>
+      )}
+    </li>
+  );
+}
 
 const EMPTY = { username: "", display_name: "", password: "", role: "member" };
 
@@ -36,23 +69,14 @@ export function AccountsView() {
   return (
     <div className="page">
       <PageHead title="Comptes">
-        Un membre traite les alertes. Un administrateur règle aussi le périmètre, les canaux et les seuils.
+        Un membre traite les alertes. Un administrateur les distribue, et règle le périmètre, les canaux et les seuils.
       </PageHead>
       {error && <p className="error" role="alert">{error}</p>}
       {accounts && (
         <>
           <ul className="accounts">
-            <li><strong>admin</strong><span className="dim">administrateur, mot de passe dans le fichier .env</span></li>
-            {accounts.map((a) => (
-              <li key={a.username}>
-                <strong>{a.display_name}</strong>
-                <span className="dim">
-                  {a.username}, {a.role === "admin" ? "administrateur" : "membre"}, depuis le {formatDate(a.created_at)}
-                </span>
-                <button className="danger" onClick={() =>
-                  window.confirm(`Supprimer le compte ${a.username} ?`) && run(() => deleteUser(a.username))}>Supprimer</button>
-              </li>
-            ))}
+            <li><span className="who"><strong>admin</strong><span className="dim">compte de secours, son mot de passe est dans le fichier .env</span></span></li>
+            {accounts.map((a) => <Row key={a.username} account={a} run={run} />)}
           </ul>
           <form className="panel" onSubmit={submit}>
             <h2>Ajouter un compte</h2>

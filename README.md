@@ -112,7 +112,7 @@ image (Node stage), so `ui/dist` stays out of git.
 The "CVSS 10 + mature" rule exists because EPSS alone is blind to fresh maximum-severity
 flaws: TeamViewer sat at 0.0742 on 2026-12-11. Thresholds start from `.env`
 (`EPSS_P0`, `EPSS_P1`, `CVSS_P0`, `CVSS_P1`, `CVE_MATURE_HOURS`) and can be changed in
-*Réglages > Seuils*, with a preview of how many alerts they would have produced.
+*Admin > Seuils*, with a preview of how many alerts they would have produced.
 
 CNAs that are not the vendor (GitHub, Patchstack, Wordfence, VulDB...) do not count as a
 vendor advisory. The list is `THIRD_PARTY_CNAS` in `app/ingest.py`.
@@ -167,7 +167,9 @@ P0 messages leave immediately unless `PUSH_P0_ANYTIME=0`.
 Implementation notes:
 - **Teams**: Office 365 Connectors (`webhook.office.com`) were retired in May 2026.
   Gardiave posts an **Adaptive Card** to the Workflows trigger "When a Teams webhook
-  request is received". Retries on 429 and 5xx, no retry on 400/404.
+  request is received". Retries on 429 and 5xx, no retry on 400/404. Cards allow neither
+  fonts nor free colours, so the score block is a small PNG drawn by `score_image.py` and
+  embedded in the message; the CVSS is repeated as text in case a client hides the picture.
 - **Splitting**: messages are cut to fit Slack (50 blocks), Discord (10 embeds, 6,000
   characters) and Teams (28 KB). If a later part fails, only that part is retried.
 - **Mail**: disabled while `SMTP_HOST` and `MAIL_TO` are empty. A bare VPS sending mail
@@ -198,7 +200,7 @@ the general fix.
 4. Pick the channel, name it (for example `Gardiave`), then **Next** / **Add workflow**.
 5. Teams shows a webhook URL (`https://prod-XX.westeurope.logic.azure.com/workflows/...`).
    Copy it immediately, it is not shown in full again.
-6. Paste it in *Réglages > Canaux*, or put it in `.env`:
+6. Paste it in *Admin > Canaux*, or put it in `.env`:
 
 ```bash
 TEAMS_WEBHOOK_URL=https://prod-XX.../workflows/...
@@ -216,8 +218,9 @@ A `202` from the server means the card was accepted.
 ## Security
 
 Writes need an account. `admin` signs in with `ADMIN_PASSWORD`; other accounts are created
-in *Réglages > Comptes*. A member handles alerts and runs cycles, an admin also changes the
-scope, the channels and the thresholds. Sessions live in an `HttpOnly` cookie, only their
+in *Admin > Comptes*. A member handles alerts and runs cycles, an admin also assigns them,
+changes the scope, the channels and the thresholds, and manages accounts. Changing a role or a
+password closes that account's sessions. Admin actions are kept in the `audit` table. Sessions live in an `HttpOnly` cookie, only their
 hash is stored, and ten failed attempts from one address lock it out for five minutes.
 Behind a reverse proxy every user shares the proxy's address, hence the same counter.
 Scripts can keep using the `X-Admin-Token` header. If `ADMIN_PASSWORD` is empty, writes
@@ -244,8 +247,9 @@ Writes require a session or `X-Admin-Token`. Reads too when `PUBLIC_READ=0`.
 | GET | `/health` | liveness, and whether the data is fresh |
 | GET | `/overview` | scope, sources, channels, last cycle |
 | POST | `/login`, `/logout`; GET `/me` | session |
-| GET / POST / DELETE | `/users` | accounts |
-| GET / PUT | `/settings`; POST `/settings/preview` | thresholds, hours, SMTP |
+| GET | `/api/admin/overview` | admin dashboard: to-do, workload, channels, sources, activity |
+| GET / POST | `/users`; PATCH / DELETE `/users/{username}` | accounts, role, password |
+| GET / PUT | `/settings`; POST `/settings/preview` | thresholds, hours, SMTP (admin) |
 | GET | `/technos?q=` | type-ahead search over the 34,226 `vendor:product` pairs |
 | GET | `/categories`, `/categories/{key}` | families grouped by category, with counts |
 | GET / PUT | `/inventory` | read / replace the watched families |
@@ -254,10 +258,11 @@ Writes require a session or `X-Admin-Token`. Reads too when `PUBLIC_READ=0`.
 | POST | `/families/{key}` | toggle a single family |
 | GET | `/alerts?grouped=1&status=open` | grouped alert feed |
 | GET | `/api/cve/{id}` | one CVE (the JSON route; `/cve/{id}` is the HTML page) |
-| GET | `/channels`, POST `/channels/{key}`, DELETE `/channels/{key}` | list, link, unlink a channel |
+| GET | `/channels`, POST `/channels/{key}`, DELETE `/channels/{key}` | list, link, unlink a channel (admin) |
 | POST | `/channels/{key}/test` | send a real test message |
 | GET | `/cycle`, POST `/cycle/schedule`, POST `/cycle/run` | schedule and trigger a cycle |
 | GET | `/tracking`, POST `/alerts/status`, `/alerts/{id}/status` | alert tracking, one or several |
+| POST | `/alerts/assign` | hand alerts to an account (admin) |
 | POST | `/inventory/detect`, `/inventory/import` | parse a manifest, then import it |
 | GET | `/advisories`, POST `/advisories/refresh` | vendor advisory feed |
 | GET | `/export.md`, `/export.pdf` | report export |
@@ -275,9 +280,10 @@ Four sections, one URL per screen:
 - **Périmètre**: *Familles* (one box per family, optional installed version) and *Importer
   un fichier* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`,
   or a CSV with `techno` and `version` columns).
-- **Réglages**: *Canaux*, *Cycle et horaires* (frequency, hours, source health), *Seuils*,
-  *Comptes*.
 - **Journal**: *Avis éditeurs*, flagged when they mention your scope, and *Cycles*.
+- **Admin** (admins only): *Vue d'ensemble* (what needs fixing, open alerts by severity,
+  workload per person, channels, sources, recent activity), *Comptes*, *Canaux*, *Cycle et
+  horaires* (frequency, hours, source health), *Seuils*.
 
 Navy by default, with a light theme one click away (kept per browser). Cards follow the CVSS
 scale: red from 9, orange from 7, yellow from 4, light blue below. Montserrat (OFL) is bundled:
@@ -339,6 +345,10 @@ used for single-CVE enrichment.
 |---|---|
 | ![CVE](docs/cve.png) | ![Cycles](docs/runs.png) |
 
+| Admin dashboard | Teams card (Adaptive Cards renderer) |
+|---|---|
+| ![Admin](docs/admin.png) | ![Teams card](docs/teams-card.png) |
+
 ![Light theme](docs/alerts-light.png)
 
 Taken on 2026-12-24 with real KEV and CVE records.
@@ -360,6 +370,7 @@ app/
   osv.py        library advisories
   versions.py   installed version against affected ranges
   auth.py       sessions and roles
+  admin.py      admin dashboard and audit trail
   settings.py   settings editable in the UI
   scheduler.py  internal cron
   notify/       gateway and channels

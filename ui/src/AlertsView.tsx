@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getAlertGroups, getOverview, runCycleNow, setAlertStatus } from "./api";
+import { assignAlerts, getAlertGroups, getOverview, runCycleNow, setAlertStatus } from "./api";
 import { SOURCE_LABEL, STATUS_LABEL, formatDate, plural } from "./format";
-import { IgnoreForm, Menu, PageHead, Score } from "./parts";
+import { AssignForm, IgnoreForm, Menu, PageHead, Score } from "./parts";
 import { Link } from "./router";
 import type { AlertGroup, CveBrief, Overview, Status } from "./types";
 
 type Act = (cves: CveBrief[], status: Status, note?: string) => Promise<void>;
+/** Absent quand le compte n'est pas administrateur : lui seul distribue le travail. */
+type Assign = ((cves: CveBrief[], to: string) => Promise<void>) | undefined;
 
 const isDone = (c: CveBrief) => c.status === "patchee" || c.status === "ignoree";
 
@@ -39,17 +41,20 @@ function Follow({ cve }: { cve: CveBrief }) {
 }
 
 /** Une seule action visible, celle qui suit logiquement. Le reste est dans le menu. */
-function Actions({ cves, act, small }: { cves: CveBrief[]; act: Act; small?: boolean }) {
-  const [ignoring, setIgnoring] = useState(false);
+function Actions({ cves, act, assign, small }: { cves: CveBrief[]; act: Act; assign: Assign; small?: boolean }) {
+  const [asking, setAsking] = useState<"ignore" | "assign" | null>(null);
   const [busy, setBusy] = useState(false);
   const go = async (status: Status, why = "") => {
     setBusy(true);
-    setIgnoring(false);
+    setAsking(null);
     await act(cves, status, why);
     setBusy(false);
   };
 
-  if (ignoring) return <IgnoreForm onIgnore={(why) => go("ignoree", why)} onCancel={() => setIgnoring(false)} />;
+  if (asking === "ignore") return <IgnoreForm onIgnore={(why) => go("ignoree", why)} onCancel={() => setAsking(null)} />;
+  if (asking === "assign" && assign) {
+    return <AssignForm onAssign={(to) => { setAsking(null); assign(cves, to); }} onCancel={() => setAsking(null)} />;
+  }
   const all = cves.length > 1 ? "Tout " : "";
   const text = (t: string) => (all ? all + t.toLowerCase() : t);
   if (cves.every(isDone)) return <div className="act"><button disabled={busy} onClick={() => go("nouvelle")}>{text("Rouvrir")}</button></div>;
@@ -61,14 +66,15 @@ function Actions({ cves, act, small }: { cves: CveBrief[]; act: Act; small?: boo
         : <button className={small ? "" : "primary"} disabled={busy} onClick={() => go("patchee")}>{text("Marquer patchée")}</button>}
       <Menu label="Autres actions">
         {free && <button onClick={() => go("patchee")}>Déjà patchée</button>}
-        <button onClick={() => setIgnoring(true)}>Ignorer</button>
+        {assign && <button onClick={() => setAsking("assign")}>Confier à…</button>}
+        <button onClick={() => setAsking("ignore")}>Ignorer</button>
         {!free && <button onClick={() => go("nouvelle")}>Rendre l'alerte</button>}
       </Menu>
     </div>
   );
 }
 
-function Group({ group, act }: { group: AlertGroup; act: Act }) {
+function Group({ group, act, assign }: { group: AlertGroup; act: Act; assign: Assign }) {
   const [open, setOpen] = useState(false);
   const [top] = group.cves;
   const alone = group.count === 1;
@@ -95,7 +101,7 @@ function Group({ group, act }: { group: AlertGroup; act: Act }) {
           </button>
         )}
       </div>
-      <Actions cves={group.cves} act={act} />
+      <Actions cves={group.cves} act={act} assign={assign} />
       {open && (
         <ul className="alert-cves" id={id}>
           {group.cves.map((c) => (
@@ -106,7 +112,7 @@ function Group({ group, act }: { group: AlertGroup; act: Act }) {
                 <p>{c.title ?? "Sans titre"}</p>
                 <Fix cve={c} />
               </div>
-              <Actions cves={[c]} act={act} small />
+              <Actions cves={[c]} act={act} assign={assign} small />
             </li>
           ))}
         </ul>
@@ -119,7 +125,7 @@ function Group({ group, act }: { group: AlertGroup; act: Act }) {
 function Empty({ info, onRun }: { info: Overview; onRun: () => void }) {
   const steps = [
     { done: info.scope > 0, text: "Choisir ce que tu utilises", to: "/perimetre", go: "Ouvrir le périmètre" },
-    { done: info.channels.length > 0, text: "Relier un canal pour être prévenu", to: "/reglages", go: "Ouvrir les canaux" },
+    { done: info.channels.length > 0, text: "Relier un canal pour être prévenu", to: "/admin/canaux", go: "Ouvrir les canaux" },
     { done: info.last_run !== null, text: "Lancer un premier cycle", to: null, go: "Lancer un cycle" },
   ];
   if (info.scope === 0 || info.last_run === null) {
@@ -163,13 +169,13 @@ function Banners({ info }: { info: Overview }) {
       {bad.length > 0 && info.last_run && (
         <p className="banner">
           Données incomplètes : {bad.map((s) => `${s.label} ${SOURCE_LABEL[s.state]}`).join(", ")}.{" "}
-          <Link to="/reglages/cycle">Voir les sources</Link>
+          <Link to="/admin/cycle">Voir les sources</Link>
         </p>
       )}
       {info.dry_run && <p className="banner">Mode simulation : aucun message n'est envoyé (DRY_RUN=1).</p>}
       {!info.dry_run && info.scope > 0 && info.last_run && info.channels.length === 0 && (
         <p className="banner">
-          Aucun canal relié : les alertes ne sont visibles qu'ici. <Link to="/reglages">Relier un canal</Link>
+          Aucun canal relié : les alertes ne sont visibles qu'ici. <Link to="/admin/canaux">Relier un canal</Link>
         </p>
       )}
       {info.held > 0 && (
@@ -182,7 +188,7 @@ function Banners({ info }: { info: Overview }) {
 const params = () => new URLSearchParams(window.location.search);
 const FOLLOW: Record<string, Status | ""> = { "a-prendre": "nouvelle", "en-cours": "en_cours" };
 
-export function AlertsView() {
+export function AlertsView({ admin }: { admin: boolean }) {
   const [tab, setTab] = useState<"open" | "closed">(params().get("etat") === "traitees" ? "closed" : "open");
   const [follow, setFollow] = useState(params().get("suivi") ?? "");
   const [prio, setPrio] = useState(params().get("priorite") ?? "");
@@ -232,6 +238,15 @@ export function AlertsView() {
     try {
       await setAlertStatus(cves.map((c) => c.id), status, note);
       setLast({ before: cves, text: `${cves.length > 1 ? `${cves.length} alertes` : cves[0].id} : ${STATUS_LABEL[status]}` });
+      await load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+
+  const assign = async (cves: CveBrief[], to: string) => {
+    try {
+      await assignAlerts(cves.map((c) => c.id), to);
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -328,7 +343,7 @@ export function AlertsView() {
         </div>
       )}
 
-      {shown.map((g) => <Group key={`${g.techno}-${g.date}`} group={g} act={act} />)}
+      {shown.map((g) => <Group key={`${g.techno}-${g.date}`} group={g} act={act} assign={admin ? assign : undefined} />)}
 
       {shown.length === 0 && groups.length > 0 && (
         <p className="panel">Aucune alerte ne correspond à ces filtres. <button className="link" onClick={clear}>Tout afficher</button></p>

@@ -92,6 +92,13 @@ CREATE TABLE IF NOT EXISTS alert_events (
   note TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_events_cve ON alert_events(cve_id);
+-- Gestes d'administration : comptes, canaux, seuils, perimetre.
+CREATE TABLE IF NOT EXISTS audit (
+  id INTEGER PRIMARY KEY,
+  at TEXT NOT NULL,
+  by TEXT NOT NULL,
+  action TEXT NOT NULL
+);
 -- Sessions de l'interface. Seule l'empreinte du jeton est stockee.
 CREATE TABLE IF NOT EXISTS sessions (
   token_hash TEXT PRIMARY KEY,

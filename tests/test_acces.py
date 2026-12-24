@@ -55,6 +55,58 @@ def test_un_membre_traite_les_alertes_mais_ne_configure_pas(api):
     assert api.get("/users").status_code == 403
 
 
+def test_changer_de_role_ferme_les_sessions(api):
+    _member(api)
+    assert api.get("/api/admin/overview").status_code == 403
+    assert api.patch("/users/lea", headers=ADMIN, json={"role": "admin"}).status_code == 200
+    assert api.get("/me").json()["user"] is None, "l'ancienne session portait l'ancien rôle"
+    api.post("/login", json={"username": "lea", "password": "motdepasse1"})
+    assert api.get("/api/admin/overview").status_code == 200
+
+
+def test_changer_un_mot_de_passe(api):
+    _member(api)
+    assert api.patch("/users/lea", headers=ADMIN, json={"password": "court"}).status_code == 400
+    assert api.patch("/users/lea", headers=ADMIN, json={"password": "nouveaumdp"}).status_code == 200
+    assert api.post("/login", json={"username": "lea", "password": "motdepasse1"}).status_code == 401
+    assert api.post("/login", json={"username": "lea", "password": "nouveaumdp"}).status_code == 200
+    assert api.patch("/users/inconnu", headers=ADMIN, json={"role": "admin"}).status_code == 404
+    assert api.patch("/users/lea", headers=ADMIN, json={"role": "chef"}).status_code == 400
+
+
+def test_confier_une_alerte(api):
+    _member(api)
+    body = {"cve_ids": ["CVE-2026-0001"], "to": "lea"}
+    assert api.post("/alerts/assign", json=body).status_code == 403, "un membre ne distribue pas le travail"
+    assert api.post("/alerts/assign", headers=ADMIN, json=body).json()["items"][0]["by"] == "Léa"
+    detail = api.get("/api/cve/CVE-2026-0001").json()
+    assert (detail["alert"]["status"], detail["alert"]["updated_by"]) == ("en_cours", "Léa")
+    assert (detail["history"][0]["by"], detail["history"][0]["action"]) == ("admin", "confiée à Léa")
+    assert api.post("/alerts/assign", headers=ADMIN, json={**body, "to": "x"}).status_code == 404
+    assert api.post("/alerts/assign", headers=ADMIN, json={"cve_ids": [], "to": "lea"}).status_code == 404
+
+
+def test_tableau_de_bord(api, monkeypatch):
+    monkeypatch.setattr(config, "PUBLIC_READ", True)
+    con = db.connect()
+    con.execute("UPDATE alerts SET priority='P0', created_at='2026-01-01T00:00:00+00:00'")
+    con.commit()
+    con.close()
+    _member(api)
+    api.post("/alerts/status", json={"cve_ids": ["CVE-2026-0001"], "status": "en_cours"})
+    api.post("/alerts/status", json={"cve_ids": ["CVE-2026-0002"], "status": "patchee"})
+    api.put("/settings", headers=ADMIN, json={"EPSS_P0": 0.8})
+    board = api.get("/api/admin/overview", headers=ADMIN).json()
+    assert board["alerts"] == {"open": 2, "free": 1, "severity": {"critical": 2}}
+    lea = next(p for p in board["people"] if p["name"] == "Léa")
+    assert (lea["role"], lea["open"], lea["done"]) == ("member", 1, 1)
+    assert board["patched"] == 1 and board["median_take_hours"] > 24
+    texts = [t["text"] for t in board["todo"]]
+    assert "1 P0 sans responsable depuis plus de 24 h" in texts and "Aucune techno surveillée" in texts
+    assert board["todo"][0]["level"] == "bad", "le plus bloquant d'abord"
+    assert {"réglages : Risque EPSS de P0", "compte lea créé", "patchée"} <= {a["action"] for a in board["activity"]}
+
+
 def test_un_compte_supprime_perd_sa_session(api):
     _member(api)
     api.delete("/users/lea", headers=ADMIN)
@@ -74,7 +126,7 @@ def test_les_essais_de_mot_de_passe_sont_freines(api, attempt):
 
 def test_lecture_fermee(api, monkeypatch):
     monkeypatch.setattr(config, "PUBLIC_READ", False)
-    for path in ("/inventory", "/alerts", "/tracking", "/runs", "/channels", "/export.md", "/overview",
+    for path in ("/inventory", "/alerts", "/tracking", "/runs", "/channels", "/api/admin/overview", "/export.md", "/overview",
                  "/api/cve/CVE-2026-0001", "/settings", "/docs", "/openapi.json", "/advisories"):
         assert api.get(path).status_code == 401, path
     assert set(api.get("/health").json()) == {"status", "data", "degraded"}
@@ -151,7 +203,7 @@ def test_overview_distingue_vide_et_jamais_lance(api):
 def test_un_reglage_est_applique_et_survit_au_redemarrage(api, monkeypatch):
     assert api.put("/settings", headers=ADMIN, json={"EPSS_P0": 0.8, "MAIL_TO": "a@b.fr",
                                                      "SMTP_PASSWORD": "tres-secret"}).status_code == 200
-    body = api.get("/settings").json()["values"]
+    body = api.get("/settings", headers=ADMIN).json()["values"]
     assert body["EPSS_P0"] == 0.8 and body["SMTP_PASSWORD_SET"] and "tres-secret" not in str(body)
     con = db.connect()
     assert "tres-secret" not in str([tuple(r) for r in con.execute("SELECT * FROM settings")])
@@ -185,7 +237,7 @@ def test_tester_un_canal_absent_echoue(api, monkeypatch):
 def test_lier_un_canal_l_active(api, monkeypatch):
     monkeypatch.setattr(config, "SLACK_WEBHOOK_URL", "")
     api.post("/channels/slack", headers=ADMIN, json={"webhook": "https://hooks.slack.com/x"})
-    slack = {c["key"]: c for c in api.get("/channels").json()["channels"]}["slack"]
+    slack = {c["key"]: c for c in api.get("/channels", headers=ADMIN).json()["channels"]}["slack"]
     assert slack["active"] and "slack" in notify.active_channels()
 
 

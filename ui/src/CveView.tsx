@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
-import { getCve, setAlertStatus } from "./api";
+import { assignAlerts, getCve, setAlertStatus } from "./api";
 import { formatDate, plural } from "./format";
-import { IgnoreForm, Menu, Score } from "./parts";
+import { AssignForm, IgnoreForm, Menu, Score } from "./parts";
 import { Link } from "./router";
 import type { CveDetail, Status } from "./types";
 
@@ -40,11 +40,11 @@ const FOLLOW: Record<Status, string> = {
   nouvelle: "Sans responsable", en_cours: "En cours", patchee: "Patchée", ignoree: "Ignorée",
 };
 
-export function CveView({ cveId }: { cveId: string }) {
+export function CveView({ cveId, admin }: { cveId: string; admin: boolean }) {
   const [cve, setCve] = useState<CveDetail | null>(null);
   const [error, setError] = useState("");
   const [note, setNote] = useState("");
-  const [ignoring, setIgnoring] = useState(false);
+  const [asking, setAsking] = useState<"ignore" | "assign" | null>(null);
   const [all, setAll] = useState(false);
 
   const load = useCallback(() =>
@@ -54,7 +54,7 @@ export function CveView({ cveId }: { cveId: string }) {
 
   const change = async (status: Status, why = "") => {
     setError("");
-    setIgnoring(false);
+    setAsking(null);
     try {
       await setAlertStatus([cveId], status, why);
       setNote("");
@@ -64,12 +64,17 @@ export function CveView({ cveId }: { cveId: string }) {
     }
   };
 
+  const assign = (to: string) => {
+    setAsking(null);
+    assignAlerts([cveId], to).then(load).catch((e: Error) => setError(e.message));
+  };
+
   if (!cve) return <div className="page"><p className={error ? "error" : "dim"}>{error || "Chargement…"}</p></div>;
   const ranges = affectedRanges(cve.affected_json);
   const alert = cve.alert;
   const done = alert?.status === "patchee" || alert?.status === "ignoree";
   const products = Array.from(new Set(cve.products.map((p) => `${p.vendor_n}:${p.product_n}`)));
-  const by = cve.history.find((e) => e.by)?.by;
+  const by = alert?.updated_by;
 
   return (
     <div className="page">
@@ -101,7 +106,8 @@ export function CveView({ cveId }: { cveId: string }) {
                   ? <p>Selon ta branche, passe en <strong>{alert.fixed_versions.join("  /  ")}</strong></p>
                   : <p>Pas de version corrigée dans la fiche. Vois les sources pour un contournement.</p>)}
               </div>
-              {ignoring ? <IgnoreForm onIgnore={(why) => change("ignoree", why)} onCancel={() => setIgnoring(false)} /> : (
+              {asking === "ignore" ? <IgnoreForm onIgnore={(why) => change("ignoree", why)} onCancel={() => setAsking(null)} />
+                : asking === "assign" ? <AssignForm onAssign={assign} onCancel={() => setAsking(null)} /> : (
                 <div className="act">
                   {done ? <button onClick={() => change("nouvelle")}>Rouvrir</button> : (
                     <>
@@ -110,7 +116,8 @@ export function CveView({ cveId }: { cveId: string }) {
                         : <button className="primary" onClick={() => change("patchee")}>Marquer patchée</button>}
                       <Menu label="Autres actions">
                         {alert.status === "nouvelle" && <button onClick={() => change("patchee")}>Déjà patchée</button>}
-                        <button onClick={() => setIgnoring(true)}>Ignorer</button>
+                        {admin && <button onClick={() => setAsking("assign")}>Confier à…</button>}
+                        <button onClick={() => setAsking("ignore")}>Ignorer</button>
                         {alert.status === "en_cours" && <button onClick={() => change("nouvelle")}>Rendre l'alerte</button>}
                       </Menu>
                     </>

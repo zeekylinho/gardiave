@@ -112,6 +112,7 @@ export interface CveDetail {
     technos: string[];
     status: Status;
     note: string | null;
+    updated_by: string | null;
     fixed_versions: string[];
     versions: (VersionVerdict & { techno: string })[];
   } | null;

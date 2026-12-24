@@ -86,6 +86,8 @@ LABELS = {
     "CVE_MATURE_HOURS": "CVE mûre", "NEW_WINDOW_HOURS": "Fenêtre d'alerte",
     "PUBLIC_BASE_URL": "Adresse de Gardiave", "SMTP_HOST": "Serveur", "SMTP_PORT": "Port",
     "MAIL_FROM": "Expéditeur", "MAIL_TO": "Destinataires",
+    "SCHEDULE_HOURS": "Heures des P1", "SCHEDULE_DAYS": "Jours des P1", "PUSH_P0_ANYTIME": "P0 à toute heure",
+    "SMTP_USER": "Compte SMTP", "SMTP_PASSWORD": "Mot de passe SMTP", "SMTP_STARTTLS": "STARTTLS",
 }
 LIMITS = ("EPSS_P0", "EPSS_P1", "CVSS_P0", "CVSS_P1")
 

@@ -19,7 +19,7 @@ export function RunsView() {
   if (loading) return <p className="page dim">Chargement…</p>;
   if (error) return <p className="page error">{error}</p>;
   if (!runs.length) {
-    return <p className="page dim">Aucun cycle enregistré. Lance-en un depuis Réglages, Cycle et horaires.</p>;
+    return <p className="page dim">Aucun cycle enregistré. Lance-en un depuis la page Admin.</p>;
   }
 
   return (

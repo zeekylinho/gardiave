@@ -202,8 +202,9 @@ def test_gateway_continue_apres_exception():
 def test_carte_teams_titre_global():
     from app.notify.teams import card_for
     card = card_for([_group(2), _group(1, techno="nginx", priority=scoring.P1)])
-    assert "3 CVE" in card["body"][0]["text"]
-    assert len([b for b in card["body"] if b["type"] == "Container"]) == 2
+    blocks = [b for b in card["body"] if b["type"] == "ColumnSet"]
+    assert blocks[0]["columns"][1]["items"][0]["text"] == "2 failles à traiter tout de suite"
+    assert len(blocks) == 3, "l'en-tête, puis un bloc par techno"
 
 
 def _recorder(monkeypatch, codes=None):

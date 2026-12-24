@@ -80,6 +80,47 @@ def test_carte_tronque_au_dela_de_dix_cve():
     assert "de plus dans" in card
 
 
+def _card(*alerts, technos=None):
+    from app.notify.teams import card_for
+    return card_for(pipeline.group_by_techno(list(alerts), technos=technos))
+
+
+def test_carte_teams_dit_quoi_installer_et_ouvre_la_fiche():
+    card = _card({**_alert("CVE-2026-0001"), "cvss": 9.8, "epss": 0.074, "kev": 1, "fixed_versions": ["8.4.1", "8.3.9"]})
+    text = json.dumps(card, ensure_ascii=False)
+    assert "1 faille à traiter tout de suite" in text and "Passe en 8.4.1 ou 8.3.9" in text
+    assert "CVSS 9.8, EPSS 7,4 %, exploitée" in text, "lisible même sans l'image"
+    assert card["actions"][0]["url"].endswith("/cve/CVE-2026-0001")
+
+
+def test_carte_teams_neutralise_un_titre_piege():
+    text = json.dumps(_card({**_alert("CVE-2026-0001"), "title": "Clique [ici](https://mechant.example)"}))
+    assert "[ici]" not in text
+
+
+def test_carte_teams_reste_sous_la_limite():
+    """Cinq blocs avec image, le reste en lignes : vingt technos tiennent dans un message."""
+    alerts = [{**_alert("CVE-2026-00%02d" % i), "technos": ["Produit %d" % i], "cvss": 9.9 - i / 10} for i in range(20)]
+    card = _card(*alerts)
+    assert sum(1 for b in card["body"] if b["type"] == "ColumnSet") == 6
+    assert "Et aussi" in json.dumps(card)
+    assert len(json.dumps(card)) < 24_000
+
+
+@pytest.mark.parametrize("cvss,color", [(9.0, (217, 45, 52)), (8.9, (245, 134, 42)), (6.9, (225, 207, 23)),
+                                        (3.9, (143, 203, 255)), (None, (220, 230, 240))])
+def test_couleur_du_bloc_score(cvss, color):
+    import base64
+    import io
+
+    from PIL import Image
+
+    from app.notify import score_image
+    raw = base64.b64decode(score_image.score(cvss, False).split(",")[1])
+    pixel = Image.open(io.BytesIO(raw)).convert("RGB").getpixel((10, 108))
+    assert all(abs(a - b) <= 4 for a, b in zip(pixel, color)), pixel
+
+
 # --- gateway --------------------------------------------------------------
 
 class FakeTeams(notify.Notifier):

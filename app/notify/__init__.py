@@ -153,7 +153,7 @@ def post_json(url: str, payload: dict) -> tuple[bool, str, int | None]:
                 return False, last, code
         except Exception as exc:  # noqa: BLE001
             # Le message de httpx contient l'URL, donc le secret : on ne garde que le type.
-            last, code = type(exc).__name__, None
+            last, code = "serveur injoignable (%s)" % type(exc).__name__, None
         time.sleep(1.5 * (attempt + 1))
     return False, last, None
 

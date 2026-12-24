@@ -66,6 +66,24 @@ def list_users(con) -> list[dict]:
     return [dict(row) for row in rows]
 
 
+def update_user(con, username: str, role: str = "", password: str = "") -> bool:
+    """Change le role ou le mot de passe. Les sessions ouvertes tombent : elles portent l'ancien role."""
+    username = username.strip().lower()
+    if role and role not in ROLES:
+        raise ValueError("rôle inconnu : %s" % role)
+    if password and len(password) < 8:
+        raise ValueError("mot de passe trop court (8 caractères minimum)")
+    if con.execute("SELECT 1 FROM users WHERE username = ?", (username,)).fetchone() is None:
+        return False
+    if role:
+        con.execute("UPDATE users SET role = ? WHERE username = ?", (role, username))
+    if password:
+        con.execute("UPDATE users SET password_hash = ? WHERE username = ?", (hash_password(password), username))
+    con.execute("DELETE FROM sessions WHERE username = ?", (username,))
+    con.commit()
+    return True
+
+
 def delete_user(con, username: str) -> bool:
     cur = con.execute("DELETE FROM users WHERE username = ?", (username.strip().lower(),))
     con.commit()
