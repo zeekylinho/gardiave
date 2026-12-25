@@ -259,7 +259,7 @@ def test_slack_poste_du_block_kit(fake_webhook):
     assert receipt.ok, receipt.detail
     body = received["body"]
     assert body["blocks"][0]["type"] == "header"
-    assert any("CVE-2026-0001" in json.dumps(b) for b in body["blocks"])
+    assert body["attachments"][0]["color"] == "#d92d34" and "CVE-2026-0001" in json.dumps(body["attachments"][0])
 
 
 def test_discord_poste_des_embeds(fake_webhook):
@@ -269,7 +269,7 @@ def test_discord_poste_des_embeds(fake_webhook):
     receipt = DiscordNotifier(webhook_url=url).send(groups)
     assert receipt.ok, receipt.detail
     body = received["body"]
-    assert body["embeds"][0]["title"].startswith("P0")
+    assert body["embeds"][0]["title"].startswith("9.8")
     assert "CVE-2026-0001" in body["embeds"][0]["description"]
 
 

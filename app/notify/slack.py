@@ -6,40 +6,46 @@ Webhook > choisir le canal > copier l'URL (`https://hooks.slack.com/services/...
 from __future__ import annotations
 
 from .. import config
-from . import AlertGroup, Notifier, Receipt, cve_url, post_json, send_in_chunks
+from . import AlertGroup, Notifier, Receipt, cve_url, post_json, send_in_chunks, wording
 
 
 def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-def blocks_for(groups: list[AlertGroup]) -> list[dict]:
-    """Block Kit : un en-tête, puis trois blocs par techno (limite Slack : 50 blocs)."""
-    blocks: list[dict] = [
-        {"type": "header",
-         "text": {"type": "plain_text",
-                  "text": "Gardiave : %d groupe(s), %d CVE"
-                          % (len(groups), sum(g.count for g in groups))}}
-    ]
-    emoji = {"P0": ":rotating_light:", "P1": ":warning:", "P2": ":information_source:"}
-    for group in groups:
-        text = "%s *%s*" % (emoji.get(group.priority, ""), _escape(group.headline))
-        fixes = group.fixes()
-        if fixes:
-            text += "\nCorrectif : `%s`" % "`, `".join(_escape(f) for f in fixes[:5])
-        blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": text}})
-        lines = "\n".join(
-            "• <%s|%s> %s%s%s" % (cve_url(cve["id"]), cve["id"],
-                                  "*aggravée* " if cve.get("escalated") else "",
-                                  _escape((cve.get("title") or "")[:90]),
-                                  " (CVSS %.1f)" % cve["cvss"] if cve.get("cvss") is not None else "")
-            for cve in group.cves[:10])
-        if group.count > 10:
-            lines += "\n%d de plus dans Gardiave" % (group.count - 10)
-        if lines:
-            blocks.append({"type": "section", "text": {"type": "mrkdwn", "text": lines}})
-        blocks.append({"type": "divider"})
-    return blocks
+def _link(cve_id: str) -> str:
+    return "<%s|%s>" % (cve_url(cve_id), cve_id)
+
+
+def _section(text: str) -> dict:
+    return {"type": "section", "text": {"type": "mrkdwn", "text": text}}
+
+
+def message_for(groups: list[AlertGroup]) -> dict:
+    """Slack n'a ni police ni bloc de couleur : la gravite est la barre a gauche de chaque techno."""
+    headline, groups = "Gardiave : %s" % wording.headline(groups), wording.worst_first(groups)
+    attachments = []
+    for group in groups[:wording.DETAILED]:
+        color, _ink, label = wording.level(group)
+        fix = wording.fix(group)
+        lines = ["*%s  %s*" % (wording.score(group), _escape(wording.plain(group.techno).upper())),
+                 "%s%s" % (label, ", exploitée" if wording.exploited(group) else ""),
+                 _escape(wording.title(group)[:300])]
+        if fix or group.count == 1:
+            lines.append("*%s*" % _escape(fix) if fix else "_%s_" % wording.NO_FIX)
+        attachments.append({"color": color, "fallback": "%s %s" % (wording.score(group), group.techno), "blocks": [
+            _section("\n".join(lines)),
+            {"type": "context", "elements": [{"type": "mrkdwn", "text": wording.details(group, _link)}]}]})
+    if groups[wording.DETAILED:]:
+        rest = "\n".join("*%s*  %s" % (wording.score(g), _escape(wording.plain(g.techno)) + ", " +
+                                       (_link(g.cves[0]["id"]) if g.count == 1 else wording.plural(g.count, "faille")))
+                         for g in groups[wording.DETAILED:])
+        attachments.append({"color": "#01315f", "fallback": "Et aussi", "blocks": [_section("*Et aussi*\n" + rest)]})
+    attachments.append({"color": "#01315f", "fallback": "Gardiave", "blocks": [{"type": "actions", "elements": [{
+        "type": "button", "style": "primary", "text": {"type": "plain_text", "text": "Traiter dans Gardiave"},
+        "url": config.PUBLIC_BASE_URL.rstrip("/") + "/alertes"}]}]})
+    return {"text": headline, "attachments": attachments,
+            "blocks": [{"type": "header", "text": {"type": "plain_text", "text": headline}}]}
 
 
 class SlackNotifier(Notifier):
@@ -54,5 +60,5 @@ class SlackNotifier(Notifier):
     def send(self, groups: list[AlertGroup]) -> Receipt:
         return send_in_chunks(
             self.name, groups,
-            lambda part: {"text": "Gardiave : %d groupe(s)" % len(part), "blocks": blocks_for(part)},
+            message_for,
             lambda payload: post_json(self.webhook_url, payload), max_groups=16, max_bytes=100_000)

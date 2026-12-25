@@ -7,6 +7,7 @@ import type { Family, InventoryItem } from "./types";
 import { useFamilyPicker } from "./useFamilyPicker";
 import type { PickerState } from "./useFamilyPicker";
 
+const SHOWN = 80; // par catégorie, les plus touchées d'abord
 const isPackage = (item: InventoryItem) => /^[a-z.]+:.+@/.test(item.techno);
 
 /** Une entrée surveillée, avec sa version si on la connaît. */
@@ -111,19 +112,19 @@ export function ScopeView({ onChange }: { onChange: () => void }) {
         return (
           <details key={`${cat.key}-${state.query !== ""}`} className="panel category" open={state.query !== ""}>
             <summary>
-              <strong>{cat.label}</strong>
+              <span><strong>{cat.label}</strong><span className="dim">{cat.description}</span></span>
               <span className="dim">{watched > 0 && `${plural(watched, "cochée")} sur `}{plural(items.length, "famille")}</span>
             </summary>
             <div className="families">
-              {items.slice(0, 400).map((f) => (
+              {items.slice(0, SHOWN).map((f) => (
                 <label key={f.key} title={`${plural(f.count, "produit")} : ${f.vendors.slice(0, 6).join(", ")}`}>
                   <input type="checkbox" checked={f.watched} disabled={state.busy === f.key} onChange={() => state.toggle(f)} />
                   <span>{f.label}</span>
                 </label>
               ))}
             </div>
-            {items.length > 400 && (
-              <p className="dim">Et {(items.length - 400).toLocaleString("fr-FR")} autres : affine la recherche.</p>
+            {items.length > SHOWN && (
+              <p className="dim">Et {(items.length - SHOWN).toLocaleString("fr-FR")} autres, plus rares : cherche-les par nom.</p>
             )}
           </details>
         );

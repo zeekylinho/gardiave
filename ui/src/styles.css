@@ -297,7 +297,8 @@ dd { font-weight: 600; text-align: right; }
 .search-big { width: 100%; min-height: 56px; font-size: 18px; }
 .category { display: block; padding: 0; }
 .category summary { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 20px; padding: 15px 22px; }
-.category summary strong { font-weight: 600; }
+.category summary strong { display: block; font-weight: 600; }
+.category summary > :last-child { align-self: center; }
 .category summary .dim { font-weight: 400; }
 .category[open] > summary { margin: 0; }
 .category > p { padding: 0 22px 18px; }
@@ -381,6 +382,8 @@ dd { font-weight: 600; text-align: right; }
 .login-page { min-height: 100vh; display: grid; place-items: center; }
 .login-dialog { padding: 32px; border: 0; border-radius: 8px; background: var(--card); color: var(--fg); }
 .login-page .login { padding: 32px; border-radius: 8px; background: var(--card); box-sizing: content-box; }
+.login-page .banner { width: min(444px, calc(100vw - 32px)); margin-bottom: 14px; }
+.or { text-align: center; color: var(--dim); }
 .login input { background: var(--bg); }
 .login-dialog::backdrop { background: rgb(0 20 45 / 0.7); }
 
@@ -406,7 +409,8 @@ dd { font-weight: 600; text-align: right; }
   .subtabs { padding: 16px 12px 0; gap: 0; }
   .subtab { padding: 8px 10px; font-size: 14px; }
   .page-head p { font-size: 15px; }
-  .panel { padding: 18px; }
+  .panel:not(.category) { padding: 18px; }
+  .category summary { padding: 13px 18px; }
   .filters > * { flex: 1 1 auto; }
   .filters .seg { flex: 1 1 100%; }
   .filters .seg button { flex: 1; padding: 0 8px; }

@@ -14,7 +14,7 @@ Les termes employés dans le code, l'interface et les échanges. Un terme par li
 - **CPE** : identifiant `vendor:product` d'une technologie dans le catalogue NVD.
 - **Catalogue** : les couples `vendor:product` extraits des CPE (34 226 aujourd'hui).
 - **Famille** : regroupement lisible de couples du catalogue, ex. Microsoft Office ≠ Microsoft Windows, PHP.
-- **Catégorie** : les 11 grands groupes de familles (clients, web, industriel-IoT...).
+- **Catégorie** : les 17 grands groupes de familles (réseau, sécurité, virtualisation, extensions WordPress...). Elle sert à ranger l'écran, jamais à décider d'une alerte.
 - **Inventaire** : ce que l'utilisateur déclare utiliser : une famille (`family:php`), un éditeur, un couple `vendor:product` ou un paquet (`npm:lodash@4.17.15`), avec une version facultative.
 - **Verdict de version** : `touchée`, `non touchée` ou `à vérifier`, quand une version est déclarée. Seul un « non touchée » certain écarte l'alerte.
 - **Livraison** : envoi réussi d'une alerte, à une priorité donnée, sur un canal donné (table `deliveries`).

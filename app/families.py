@@ -12,6 +12,7 @@ produit ; on ne veut pas 8000 cases pour PHP, on veut une case.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from functools import lru_cache
 
 from .util import normalize
@@ -60,8 +61,8 @@ FAMILIES = [
     (r"\b(redis)\b", "redis", "Redis", "serveur"),
     (r"\b(elastic_?search|elastic|opensearch)\b", "elastic", "Elasticsearch", "serveur"),
     (r"\b(openssl|openssh|ssh)\b", "openssl", "OpenSSL / OpenSSH", "serveur"),
-    (r"\b(docker|containerd|podman)\b", "docker", "Docker", "serveur"),
-    (r"\b(kubernetes|k8s|openshift)\b", "kubernetes", "Kubernetes", "serveur"),
+    (r"\b(docker|containerd|podman)\b", "docker", "Docker", "virtualisation"),
+    (r"\b(kubernetes|k8s|openshift)\b", "kubernetes", "Kubernetes", "virtualisation"),
 
     # --- Clients ---
     (r"\b(chrome|chromium)\b", "chrome", "Google Chrome", "client"),
@@ -70,9 +71,9 @@ FAMILIES = [
     (r"\b(teamviewer)\b", "teamviewer", "TeamViewer", "client"),
     (r"\b(anydesk|rustdesk)\b", "anydesk", "AnyDesk / RustDesk", "client"),
     (r"\b(acrobat|adobe_reader|foxit|pdf_reader|pdf_xchange|sumatra_?pdf)\b", "pdf-reader", "Lecteurs PDF", "client"),
-    (r"\b(zoom|webex|skype)\b", "visio", "Visioconférence", "client"),
-    (r"\b(slack|discord|telegram|whatsapp|signal)\b", "messaging", "Messagerie", "client"),
-    (r"\b(bitwarden|1password|keepass|lastpass)\b", "password-manager", "Gestionnaires de mots de passe", "client"),
+    (r"\b(zoom|webex|skype)\b", "visio", "Visioconférence", "bureautique_serveur"),
+    (r"\b(slack|discord|telegram|whatsapp|signal)\b", "messaging", "Messagerie instantanée", "bureautique_serveur"),
+    (r"\b(bitwarden|1password|keepass|lastpass)\b", "password-manager", "Gestionnaires de mots de passe", "securite"),
     (r"\b(jetbrains|intellij|pycharm|webstorm|goland)\b", "jetbrains", "JetBrains", "client"),
 
     # --- Systèmes ---
@@ -100,9 +101,9 @@ FAMILIES = [
     (r"\b(juniper)\b", "juniper", "Juniper", "reseau"),
     (r"\b(palo_?alto(_?networks)?)\b", "paloalto", "Palo Alto Networks", "reseau"),
     (r"\b(netgear|tp_?link|d_?link|zyxel|tenda)\b", "soho-router", "Routeurs grand public", "reseau"),
-    (r"\b(synology|qnap|nas)\b", "nas", "NAS (Synology, QNAP)", "reseau"),
-    (r"\b(camera|ip_camera|dvr|nvr|hikvision|dahua|milesight)\b", "camera", "Caméras IP", "reseau"),
-    (r"\b(printer|imprimante|canon|epson|brother|xerox|kyocera)\b", "printer", "Imprimantes", "reseau"),
+    (r"\b(synology|qnap|nas)\b", "nas", "NAS (Synology, QNAP)", "virtualisation"),
+    (r"\b(camera|ip_camera|dvr|nvr|hikvision|dahua|milesight)\b", "camera", "Caméras IP", "industriel"),
+    (r"\b(printer|imprimante|canon|epson|brother|xerox|kyocera)\b", "printer", "Imprimantes", "materiel"),
     (r"\b(f5|big_?ip|citrix|netscaler)\b", "adc", "Répartiteurs de charge", "reseau"),
 
     # --- Agents ---
@@ -153,7 +154,7 @@ def family_key(vendor_n: str, product_n: str) -> str:
     par couple a chaque cycle couterait plusieurs secondes.
     """
     found = family_of(vendor_n, product_n)
-    return found[0] if found else "vendor:" + _canonical_vendor(vendor_n)
+    return found[0] if found else "vendor:" + canonical_vendor(vendor_n)
 
 
 def family_label(key: str) -> str:
@@ -184,17 +185,50 @@ _VENDOR_NOISE = {"inc", "corp", "corporation", "company", "co", "ltd", "limited"
 _VENDOR_DISPLAY = {
     "microsoft": "Microsoft (autres produits)", "oracle": "Oracle (autres produits)",
     "adobe": "Adobe (autres produits)", "cisco": "Cisco (autres produits)",
-    "ibm": "IBM", "sap_se": "SAP", "dell": "Dell", "hp_inc": "HP", "lenovo": "Lenovo",
+    # Sigles et marques que la capitalisation automatique ecrit mal.
+    **{name.lower().replace(" ", "_").replace("-", "_").replace(".", "_"): name for name in (
+        "AMD", "AWS", "BMC", "CrushFTP", "D-Link", "F5", "GFI", "GitHub", "GitLab", "GNOME", "GNU", "HCL", "HP",
+        "IBM", "ISC", "JFrog", "KDE", "MSI", "NVIDIA", "N-able", "NetApp", "OpenAI", "OpenBSD", "OpenStack", "PTC",
+        "SAP", "SICK", "VMware", "WAGO", "WSO2", "ZTE", "TOTOLINK", "DrayTek", "SonicWall", "MikroTik", "MediaTek",
+        "MinIO", "TerraMaster", "SolarWinds", "ServiceNow", "SysAid", "PaperCut", "BeyondTrust", "ConnectWise",
+        "WatchGuard", "TanStack", "MLflow", "ImageMagick", "FreeType", "WebKitGTK", "WebRTC", "ONLYOFFICE", "XWiki",
+        "ownCloud", "SmarterTools", "MDaemon", "UnrealIRCd", "dotCMS", "ThinkPHP", "ZKTeco", "LiteSpeed", "ProFTPD",
+        "TIBCO", "Pi-hole", "PHPUnit", "CODESYS", "SugarCRM", "DD-WRT", "ASUS", "TYPO3", "HashiCorp", "OpenPLC",
+        "NAKIVO", "UiPath", "TrueConf", "SaltStack", "ScienceLogic", "LangGenius", "LangFlow")},
+    "n8n": "n8n", "n8n_io": "n8n", "gl_inet": "GL.iNet", "dotnetnuke_dnn": "DNN (DotNetNuke)", "hp_inc": "HP",
+    "huggingface": "Hugging Face", "apache": "Apache (autres produits)", "google": "Google (autres produits)",
+    "apple": "Apple (autres produits)", "mozilla": "Mozilla (autres produits)", "ubiquiti": "Ubiquiti",
+    "f_secure": "F-Secure", "hewlett_packard": "Hewlett Packard", "yiiframework": "Yii",
     "unknown": "Éditeur non renseigné", "n_a": "Éditeur non renseigné",
 }
 
 
-def _canonical_vendor(vendor_n: str) -> str:
+# Un meme editeur sous deux noms : ancien nom, filiale, ou orthographe du declarant.
+VENDOR_ALIASES = {
+    "sap_se": "sap", "vitejs": "vite", "vatesfr": "vates", "xen_orchestra": "vates",
+    "argoproj": "argo_project", "project_monia": "project_monai", "checkpoint": "check_point",
+    "zohocorp": "zoho", "hclsoftware": "hcl", "hcltech": "hcl", "hugging_face": "huggingface",
+    "eclipse_foundation": "eclipse", "apache_foundation": "apache", "open_telemetry": "opentelemetry",
+    "github_com": "github", "cloudfoundry": "cloud_foundry", "cloudfoundry_foundation": "cloud_foundry",
+    "amazon": "aws", "elemntor": "elementor", "hitachienergy": "hitachi_energy", "jenkins_project": "jenkins",
+    "grafana_labs": "grafana", "arubanetworks": "aruba", "samsung_mobile": "samsung",
+    "samsung_semiconductor": "samsung", "samsung_open": "samsung", "thermofisher": "thermo_fisher",
+    "nlnetlabs": "nlnet_labs", "ruijie_networks": "ruijie", "silabs_com": "silicon_labs",
+    "arista_networks": "arista", "johnsoncontrols": "johnson_controls", "deltaww": "delta_electronics",
+    "efm_networks": "efm", "wp_manageninja": "wpmanageninja", "brainstormforce": "brainstorm_force",
+    "eset_spol": "eset", "craftcms": "craft_cms", "octobercms": "october_cms", "tassos_gr": "tassos",
+    "unisoc_shanghai": "unisoc", "anthropics": "anthropic", "ui": "ubiquiti", "pulse_secure": "ivanti",
+    "aquasec": "aquasecurity",
+}
+
+
+def canonical_vendor(vendor_n: str) -> str:
     parts = [p for p in (vendor_n or "").split("_") if p]
     if not parts:
         return "inconnu"
     kept = [p for p in parts if p not in _VENDOR_NOISE] or parts[:1]
-    return "_".join(kept[:2])
+    name = "_".join(kept[:2])
+    return VENDOR_ALIASES.get(name, name)
 
 
 def _vendor_label(vendor_n: str) -> str:
@@ -203,17 +237,18 @@ def _vendor_label(vendor_n: str) -> str:
     return " ".join(w.capitalize() for w in (vendor_n or "inconnu").split("_"))
 
 
-def family_buckets(rows, categories: dict[str, str] | None = None):
+def family_buckets(rows, categories: dict[tuple[str, str], str] | None = None):
     """Regroupe les couples (vendor_n, product_n) par famille.
 
-    Les couples sans famille connue sont regroupes par (categorie, vendor) :
-    on garde une case par vendor, mais on prefere une famille nommee quand
-    elle existe.
+    Les couples sans famille connue sont regroupes par vendor : une case par
+    editeur, rangee dans la categorie de la majorite de ses produits.
     """
+    from .categories import VENDOR_CATEGORY
+
     buckets: dict[str, dict] = {}
     for row in rows:
         vendor_n, product_n = row[0], row[1]
-        category = (categories or {}).get("%s|%s" % (vendor_n, product_n))
+        category = (categories or {}).get((vendor_n, product_n), "autre")
         found = family_of(vendor_n, product_n, category)
         if found:
             key, label, family_category = found
@@ -221,15 +256,22 @@ def family_buckets(rows, categories: dict[str, str] | None = None):
             # Vendor canonique : on rabat les variantes de raison sociale sur
             # la meme case. `microsoft`, `microsoft_corporation` et `microsoft_inc`
             # sont un seul editeur, pas trois lignes dans la page de coche.
-            canonical = _canonical_vendor(vendor_n)
+            canonical = canonical_vendor(vendor_n)
             key = "vendor:" + canonical
             label = _vendor_label(canonical)
-            family_category = category or "autre"
+            family_category = None
         bucket = buckets.setdefault(key, {"key": key, "label": label,
                                           "category": family_category,
-                                          "vendors": set(), "count": 0})
+                                          "vendors": set(), "count": 0, "votes": Counter()})
         bucket["vendors"].add(vendor_n)
         bucket["count"] += 1
+        bucket["votes"][category] += 1
     for bucket in buckets.values():
+        votes = bucket.pop("votes")
+        if bucket["category"] is None:
+            bucket["category"] = VENDOR_CATEGORY.get(bucket["key"].removeprefix("vendor:"))
+        if bucket["category"] is None:
+            sure = [(category, n) for category, n in votes.most_common() if category != "autre"]
+            bucket["category"] = sure[0][0] if sure else "autre"
         bucket["vendors"] = sorted(bucket["vendors"])
     return buckets

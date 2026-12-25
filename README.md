@@ -38,7 +38,7 @@ as P0.
 | **Fixed versions extracted** from `lessThan` ranges ("fixed in 15.84.7") | done |
 | **OSV** for libraries (`npm:lodash@4.17.15`, `pypi:requests@2.2`) | done |
 | **Incremental refresh** (NVD `recent` feed, KEV, EPSS, vendor feeds), with the state of each source on screen | done |
-| **Family grouping** for the picker (Microsoft Office ≠ Microsoft Windows) | done |
+| **Family grouping** for the picker (Microsoft Office ≠ Microsoft Windows), in 17 categories | done |
 | API: inventory, notify channels, notify test, grouped alerts | done |
 | **Installed version** per entry: flaws that do not affect it are dropped, the fix shown is the one for that branch | done |
 | React UI: alert triage, inventory picker, settings, run history | done |
@@ -49,6 +49,9 @@ as P0.
 | **Vendor advisories** (CERT-FR, oss-sec, Debian, Ubuntu, Red Hat, WordPress, Python), matched to your scope, no push yet | done |
 | **Export** to Markdown and PDF | done |
 | **Accounts** (admin and member roles, sessions, who did what) | done |
+| **Microsoft Entra ID sign-in** (OpenID Connect), roles assigned in Azure | done, not yet tried on a real tenant |
+| **Kanban board** and assignment to a colleague | done |
+| **Admin dashboard** and audit trail | done |
 | **CVE detail page** | done |
 
 ## Quick start
@@ -165,6 +168,9 @@ Collection runs around the clock. P1 messages wait for `SCHEDULE_DAYS` / `SCHEDU
 P0 messages leave immediately unless `PUSH_P0_ANYTIME=0`.
 
 Implementation notes:
+- **Same wording everywhere** (`notify/wording.py`): score first, then the technology, what to
+  install, and the CVE. Colours follow the CVSS scale. Teams draws the score block, Slack and
+  Discord use a coloured bar, mail is HTML with a plain-text version.
 - **Teams**: Office 365 Connectors (`webhook.office.com`) were retired in May 2026.
   Gardiave posts an **Adaptive Card** to the Workflows trigger "When a Teams webhook
   request is received". Retries on 429 and 5xx, no retry on 400/404. Cards allow neither
@@ -230,6 +236,32 @@ return 503.
 to hit. It is the default in `.env.example`; an existing `.env` without the variable keeps
 public reads.
 
+### Microsoft Entra ID (Azure AD)
+
+Adds a "Se connecter avec Microsoft" button. Who gets in, and as what, is decided in Azure.
+
+1. Entra admin centre > *App registrations* > *New registration*, accounts in this
+   directory only. Redirect URI, type **Web**: `https://<gardiave>/auth/entra/callback`.
+   Microsoft requires HTTPS, except for `http://localhost` when testing.
+2. *App roles* > create two roles for users and groups, with the values `admin` and `member`.
+3. *Certificates & secrets* > new client secret. Copy its **value**, and note when it expires.
+4. *Enterprise applications* > the app > *Users and groups*: assign people or groups to a role.
+5. In `.env`, then restart:
+
+```bash
+PUBLIC_BASE_URL=https://<gardiave>
+ENTRA_TENANT_ID=...      # Directory (tenant) ID, the GUID
+ENTRA_CLIENT_ID=...      # Application (client) ID
+ENTRA_CLIENT_SECRET=...
+```
+
+Someone without a role is refused. The Gardiave account is created on first sign-in, and its
+role is read again at every sign-in; to cut access at once, delete the account in
+*Admin > Comptes* as well, since a session lasts `SESSION_HOURS`. Accounts are matched on the
+Entra object ID, never on the e-mail address, so a local account with the same name is not
+taken over. `admin` and its password keep working if Entra is down. When a sign-in fails, the
+server log carries Microsoft's `AADSTS` code.
+
 Webhook URLs and the SMTP password are encrypted in SQLite and never returned by the API.
 The key derives from `SECRET_KEY`, or from `ADMIN_PASSWORD` when it is empty, in which case
 changing the password unlinks the channels.
@@ -247,6 +279,7 @@ Writes require a session or `X-Admin-Token`. Reads too when `PUBLIC_READ=0`.
 | GET | `/health` | liveness, and whether the data is fresh |
 | GET | `/overview` | scope, sources, channels, last cycle |
 | POST | `/login`, `/logout`; GET `/me` | session |
+| GET | `/auth/entra/login`, `/auth/entra/callback` | Microsoft sign-in |
 | GET | `/api/admin/overview` | admin dashboard: to-do, workload, channels, sources, activity |
 | GET / POST | `/users`; PATCH / DELETE `/users/{username}` | accounts, role, password |
 | GET / PUT | `/settings`; POST `/settings/preview` | thresholds, hours, SMTP (admin) |
@@ -280,7 +313,7 @@ Four sections, one URL per screen:
 - **Alertes > Kanban**: one card per CVE in four columns (to take, in progress, patched, ignored).
   Drag a card or use its menu; ignoring asks for a reason, and undo gives an alert back to its
   owner. Same URL scheme: `/alertes/kanban`.
-- **Périmètre**: *Familles* (one box per family, optional installed version) and *Importer
+- **Périmètre**: *Familles* (one box per family in 17 categories, optional installed version) and *Importer
   un fichier* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`,
   or a CSV with `techno` and `version` columns).
 - **Journal**: *Avis éditeurs*, flagged when they mention your scope, and *Cycles*.
@@ -329,6 +362,8 @@ used for single-CVE enrichment.
 | `test_acceptance.py` | real CVE v5 records and real EPSS scores: TeamViewer in P0, the November PHP wave in P1, PHP2Shell in P0 via KEV, idempotence, novelty gate, FrankenPHP excluded from `php` |
 | `test_fiabilite.py` | sources that no longer overwrite each other, per-channel delivery, P1 to P0 escalation, night and weekend, failing sources |
 | `test_perimetre.py` | families, version verdicts, manifest import, advisories |
+| `test_entra.py` | Microsoft sign-in: roles, forged or replayed tokens, account matching |
+| `test_categories.py` | picker categories, vendor aliases |
 | `test_acces.py` | sessions, roles, rate limit, private read, settings, triage |
 | `test_scoring*.py` | every rule at its exact threshold (0.899 vs 0.9, CVSS 10 fresh vs mature), signal combinations, score ordering |
 | `test_ingest.py` | NVD gzip and plain feeds, Rejected filtering, CPE extraction, KEV, CVE v5 enrichment, EPSS bulk, catalogue build |
@@ -350,13 +385,18 @@ used for single-CVE enrichment.
 
 ![Kanban](docs/kanban.png)
 
+| Slack message | Mail |
+|---|---|
+| ![Slack](docs/slack-message.png) | ![Mail](docs/mail.png) |
+
 | Admin dashboard | Teams card (Adaptive Cards renderer) |
 |---|---|
 | ![Admin](docs/admin.png) | ![Teams card](docs/teams-card.png) |
 
 ![Light theme](docs/alerts-light.png)
 
-Taken on 2026-12-24 with real KEV and CVE records.
+Taken on 2026-12-25 with real KEV and CVE records. The Teams, Slack and mail pictures are local
+renderings of the messages Gardiave sends.
 
 Responsive, audited at 360, 390, 768, 1024, 1440 and 1600 px: no horizontal overflow on
 any section, tables scroll
@@ -375,6 +415,9 @@ app/
   osv.py        library advisories
   versions.py   installed version against affected ranges
   auth.py       sessions and roles
+  entra.py      Microsoft Entra ID sign-in
+  families.py   catalogue grouped into families
+  categories.py families grouped into categories
   admin.py      admin dashboard and audit trail
   settings.py   settings editable in the UI
   scheduler.py  internal cron
@@ -392,7 +435,7 @@ version is bookkeeping nobody does.
 
 Gardiave groups the catalogue into **families** (`app/families.py`): a curated table of
 regexes maps `vendor + product` onto a readable name — *Microsoft Office*, *Microsoft
-Windows*, *PHP*, *Apache HTTP Server* — and everything unmatched falls back to the
+Windows*, *PHP*, *Apache HTTP Server*, and everything unmatched falls back to the
 canonical vendor with corporate suffixes stripped (`microsoft_corporation` →
 *microsoft*).
 
@@ -400,6 +443,14 @@ The inventory stores the family itself (`family:php`), evaluated against each pr
 every cycle. A product published next year joins its family on its own, and unchecking
 *Microsoft Office* leaves *Microsoft Windows* alone. Families named after a common word are
 tied to their vendor: `word_count_plugin` is not Office, Cisco IOS is not Apple iOS.
+
+Families are filed under 17 **categories** (`app/categories.py`), which only organise the
+screen and never decide an alert. A known vendor goes where an infrastructure team would look
+for it. An unknown one is placed by what its CVE descriptions say ("plugin for WordPress",
+"router", "npm package"). On the full 2026 catalogue (38,323 products, 11,458 families) this
+takes *Autres éditeurs* from 95 % of the families down to 24 %, nearly all of them
+single-product authors. Reading descriptions is approximate: a rare vendor can land in the
+wrong category, so the search box looks at names across all of them.
 
 Performance note: classifications are memoised per product and prewarmed in a background
 thread at startup, so a refreshed catalogue only computes what is new.
@@ -416,7 +467,7 @@ Next, roughly by value:
 2. **SSVC and exposure in the score.** CISA publishes exploitation, automatability and
    impact in the CVE record; an "exposed to the internet" flag would complete it.
 3. **CVE v5 list as the primary source.** Since April 2026 NVD only enriches part of the CVEs.
-4. **OIDC** (Entra ID), and a scope and channel per team. `app/users.py` already stores
+4. **A scope and channel per team.** `app/users.py` already stores
    per-team inventories, nothing uses them yet.
 5. **Reverse proxy with TLS.** The container binds to localhost; a Caddy front with
    automatic certificates is the missing production piece.

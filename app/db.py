@@ -3,6 +3,7 @@ import sqlite3
 from pathlib import Path
 
 from . import config
+from .families import VENDOR_ALIASES
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS technos (
@@ -162,6 +163,8 @@ MIGRATIONS = [
     ("cves", "nvd_modified", "TEXT"),
     # Jour ou l'EPSS a franchi le seuil P0 : une vieille CVE redevient d'actualite.
     ("cves", "epss_p0_date", "TEXT"),
+    # Identifiant Entra ID du compte. Vide = compte local, avec mot de passe.
+    ("users", "entra_oid", "TEXT"),
 ]
 
 
@@ -182,6 +185,9 @@ def init_db(con):
             con.execute("ALTER TABLE %s ADD COLUMN %s %s" % (table, column, ddl))
         except sqlite3.OperationalError:
             pass  # colonne deja presente : c'est le cas normal au 2e demarrage
+    # Un editeur coche sous un nom fusionne depuis reste surveille.
+    con.executemany("UPDATE OR REPLACE inventory SET techno=? WHERE techno=?",
+                    [("family:vendor:" + new, "family:vendor:" + old) for old, new in VENDOR_ALIASES.items()])
     con.commit()
 
 

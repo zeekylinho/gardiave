@@ -65,7 +65,8 @@ def test_mail_envoie_le_message(monkeypatch):
     msg = FakeSMTP.instances[0].sent[0]
     assert "Gardiave" in msg["Subject"]
     assert "1 faille" in msg["Subject"]
-    assert "CVE-2026-115560" in msg.get_content()
+    text, html = (part.get_content() for part in msg.iter_parts())
+    assert "CVE-2026-115560" in text and "CVE-2026-115560" in html and "#d92d34" in html
     assert FakeSMTP.instances[0].started_tls is True
 
 

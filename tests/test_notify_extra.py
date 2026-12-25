@@ -30,7 +30,7 @@ def test_rendu_mail_contient_tout():
 def test_rendu_mail_sans_correctif():
     from app.notify.mail import render_text
     texte = render_text([_group(1, fixed=())])
-    assert "correctif" not in texte
+    assert "Pas de correctif publié" in texte and "Passe en" not in texte
 
 
 def test_mail_indisponible_sans_config(monkeypatch):
@@ -222,13 +222,23 @@ def _recorder(monkeypatch, codes=None):
     return sent
 
 
-def test_slack_decoupe_sous_cinquante_blocs(monkeypatch):
+def test_slack_reste_sous_ses_limites(monkeypatch):
     from app.notify.slack import SlackNotifier
     sent = _recorder(monkeypatch)
     receipt = SlackNotifier("https://x").send([_group(1, techno="t%d" % i) for i in range(40)])
     assert receipt.ok and len(sent) == 3
-    assert all(len(p["blocks"]) <= 50 for p in sent)
-    assert sum(b["type"] == "divider" for p in sent for b in p["blocks"]) == 40
+    texts = [b["text"]["text"] for p in sent for a in p["attachments"] for b in a["blocks"] if b["type"] == "section"]
+    assert max(map(len, texts)) < 3000
+    assert all("T%d*" % i in "".join(texts) or "t%d, " % i in "".join(texts) for i in range(40))
+
+
+def test_un_titre_ne_pose_ni_lien_ni_html():
+    from app.notify.mail import render_html
+    from app.notify.slack import message_for
+    group = _group(1)
+    group.cves[0]["title"] = "<https://pirate.example|ici> <script>x</script>"
+    assert "<https://pirate" not in json.dumps(message_for([group]))
+    assert "<script>" not in render_html([group])
 
 
 def test_discord_envoie_au_dela_de_dix_groupes(monkeypatch):
@@ -269,8 +279,8 @@ def test_embeds_discord_limites_a_dix():
 
 def test_groupe_vide_ne_casse_pas_les_rendus():
     from app.notify.discord import embeds_for
-    from app.notify.slack import blocks_for
+    from app.notify.slack import message_for
     from app.notify.teams import card_for
     assert embeds_for([]) == []
-    assert blocks_for([])[0]["type"] == "header"
+    assert message_for([])["blocks"][0]["type"] == "header"
     assert card_for([])["type"] == "AdaptiveCard"

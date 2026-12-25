@@ -32,6 +32,7 @@ export interface Me {
   user: User | null;
   public_read: boolean;
   writable: boolean;
+  entra: boolean;
 }
 export const getMe = () => request<Me>("/me");
 export const login = (username: string, password: string) =>
@@ -43,6 +44,7 @@ export interface Account {
   display_name: string;
   role: string;
   created_at: string;
+  entra: 0 | 1;
 }
 export const getUsers = () => request<{ users: Account[] }>("/users");
 export const createUser = (user: { username: string; display_name: string; password: string; role: string }) =>

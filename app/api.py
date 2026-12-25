@@ -6,12 +6,12 @@ import sqlite3
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (admin, advisories, auth, channels, config, db, detect, export, incremental,
-               pipeline, scheduler, settings, tracking, users, util, versions)
+from . import (admin, advisories, auth, channels, config, db, detect, entra, export,
+               incremental, pipeline, scheduler, settings, tracking, users, util, versions)
 
 APP_DIR = Path(__file__).resolve().parent
 UI_DIST = APP_DIR.parent / "ui" / "dist"
@@ -42,13 +42,17 @@ def _family_payload(con) -> dict:
     son dernier identifiant. Les classifications elles-memes sont memorisees par
     couple, donc une mise a jour ne recalcule que les nouveaux.
     """
-    from .categories import classify
+    from .categories import categorize
     from .families import family_buckets
 
     key = tuple(con.execute("SELECT COUNT(*), MAX(id) FROM technos").fetchone())
     if _FAMILY_CACHE["key"] != key:
-        rows = con.execute("SELECT vendor_n, product_n FROM technos").fetchall()
-        cats = {"%s|%s" % (r[0], r[1]): classify(r[0], r[1]) for r in rows}
+        # MAX(c.id) : SQLite rend la description de cette ligne, celle de la CVE la plus recente.
+        rows = con.execute(
+            "SELECT t.vendor_n, t.product_n, c.description, MAX(c.id) FROM technos t "
+            "LEFT JOIN cve_products p ON p.vendor_n = t.vendor_n AND p.product_n = t.product_n "
+            "LEFT JOIN cves c ON c.id = p.cve_id GROUP BY t.id").fetchall()
+        cats = categorize([(r[0], r[1], r[2]) for r in rows])
         clean = [(r[0], r[1]) for r in rows if not _looks_like_garbage(r[0])]
         _FAMILY_CACHE["payload"] = {"buckets": family_buckets(clean, cats), "total": len(rows)}
         _FAMILY_CACHE["key"] = key
@@ -99,7 +103,7 @@ def create_app():
         """Avec PUBLIC_READ=0, tout est ferme sauf l'interface et la connexion."""
         path = request.url.path
         open_path = path in ("/", "/health", "/login", "/logout", "/me") or \
-            path.startswith(("/assets/", "/app", "/cve/") + UI_PATHS)
+            path.startswith(("/assets/", "/app", "/cve/", "/auth/entra/") + UI_PATHS)
         if not config.PUBLIC_READ and not open_path and guard.identify(request) is None:
             return JSONResponse({"detail": "connexion requise"}, status_code=401)
         return await call_next(request)
@@ -108,7 +112,8 @@ def create_app():
     @app.get("/me")
     def me(request: Request):
         user = guard.identify(request)
-        return {"user": user, "public_read": config.PUBLIC_READ, "writable": bool(config.ADMIN_PASSWORD)}
+        return {"user": user, "public_read": config.PUBLIC_READ, "writable": bool(config.ADMIN_PASSWORD),
+                "entra": entra.enabled()}
 
     @app.post("/login")
     def login(payload: dict, request: Request, response: Response):
@@ -118,6 +123,42 @@ def create_app():
                             secure=request.url.scheme == "https",
                             max_age=int(config.SESSION_HOURS * 3600))
         return {"user": user}
+
+    @app.get("/auth/entra/login", include_in_schema=False)
+    def entra_login(back: str = "/alertes"):
+        if not entra.enabled():
+            raise HTTPException(status_code=404, detail="connexion Microsoft non configurée")
+        url, cookie = entra.start(back)
+        response = RedirectResponse(url, status_code=303)
+        # `lax` : le navigateur revient de chez Microsoft, un cookie `strict` ne suivrait pas.
+        response.set_cookie(entra.COOKIE, cookie, httponly=True, samesite="lax", path="/auth/entra",
+                            secure=config.PUBLIC_BASE_URL.startswith("https://"), max_age=entra.COOKIE_SECONDS)
+        return response
+
+    @app.get(entra.CALLBACK, include_in_schema=False)
+    def entra_callback(request: Request, state: str = "", code: str = ""):
+        if not entra.enabled():
+            raise HTTPException(status_code=404, detail="connexion Microsoft non configurée")
+        con = db.connect()
+        try:
+            identity, back = entra.finish(request.cookies.get(entra.COOKIE), state, code)
+            user, created = users.from_entra(con, identity)
+            if created:
+                admin.record(con, user, "compte créé depuis Entra ID, %s"
+                             % ("administrateur" if user["role"] == "admin" else "membre"))
+            response = RedirectResponse(back, status_code=303)
+            response.set_cookie(auth.COOKIE, auth.open_session(con, user["username"], user["role"]),
+                                httponly=True, samesite="strict",
+                                secure=config.PUBLIC_BASE_URL.startswith("https://"),
+                                max_age=int(config.SESSION_HOURS * 3600))
+        except entra.Refused as refused:
+            response = RedirectResponse("/alertes?connexion=%s" % refused, status_code=303)
+        except ValueError:
+            response = RedirectResponse("/alertes?connexion=doublon", status_code=303)
+        finally:
+            con.close()
+        response.delete_cookie(entra.COOKIE, path="/auth/entra")
+        return response
 
     @app.post("/logout")
     def logout(request: Request, response: Response):
@@ -431,6 +472,8 @@ def create_app():
             if needle and needle not in bucket["label"].lower() \
                     and not any(needle in v for v in bucket["vendors"]):
                 continue
+            if bucket["key"] in ("vendor:unknown", "vendor:n_a") and "family:" + bucket["key"] not in watched:
+                continue  # des centaines de produits sans editeur : rien qu'on puisse vouloir cocher
             items.append({
                 "key": bucket["key"], "label": bucket["label"],
                 "category": bucket["category"], "count": bucket["count"],

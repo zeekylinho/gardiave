@@ -8,28 +8,75 @@ from __future__ import annotations
 import logging
 import smtplib
 from email.message import EmailMessage
+from html import escape
 
 from .. import config
-from . import AlertGroup, Notifier, Receipt, cve_url
+from . import AlertGroup, Notifier, Receipt, cve_url, wording
 
 log = logging.getLogger(__name__)
 
 
+def _cve_facts(cve: dict, group: AlertGroup) -> str:
+    """Un mail a la place de donner le correctif de chaque CVE d'une vague."""
+    fixes = cve.get("fixed_versions") or []
+    return ", ".join(wording.facts(cve, group.priority)
+                     + (["corrigée en %s" % " ou ".join(fixes[:3])] if fixes and group.count > 1 else []))
+
+
 def render_text(groups: list[AlertGroup]) -> str:
-    lines = ["Gardiave, veille de failles", ""]
-    for group in groups:
-        lines.append("%s %s" % (group.priority, group.headline))
-        fixes = group.fixes()
-        if fixes:
-            lines.append("  correctif : %s" % ", ".join(fixes))
+    """Version sans mise en forme, pour les lecteurs qui n'affichent pas le HTML."""
+    lines = ["Gardiave : %s" % wording.headline(groups), ""]
+    for group in wording.worst_first(groups):
+        lines.append("%s  %s" % (wording.score(group), group.techno.upper()))
+        fix = wording.fix(group) or (wording.NO_FIX if group.count == 1 else "")
+        if fix:
+            lines.append("  %s" % fix)
         for cve in group.cves:
-            cvss = "%.1f" % cve["cvss"] if cve.get("cvss") is not None else "n/a"
-            lines.append("  - %s  CVSS %s  %s%s" % (cve["id"], cvss, "[aggravée] " if cve.get("escalated") else "",
-                                                    (cve.get("title") or "")[:90]))
+            lines.append("  - %s, %s" % (cve["id"], _cve_facts(cve, group)))
+            lines.append("    %s" % (cve.get("title") or "Sans titre")[:120])
             lines.append("    %s" % cve_url(cve["id"]))
         lines.append("")
     lines.append("Traiter les alertes : %s/alertes" % config.PUBLIC_BASE_URL.rstrip("/"))
     return "\n".join(lines)
+
+
+# Outlook ignore les feuilles de style et la mise en page moderne : tableaux et styles en ligne.
+_FONT = "font-family:Montserrat,'Segoe UI',Arial,sans-serif"
+
+
+def _cve_html(cve: dict, group: AlertGroup) -> str:
+    return '<a href="%s" style="color:#0058a8">%s</a>, %s' % (
+        escape(cve_url(cve["id"])), escape(cve["id"]), escape(_cve_facts(cve, group)))
+
+
+def _group_html(group: AlertGroup) -> str:
+    color, ink, label = wording.level(group)
+    fix = '<div style="font-weight:700;color:#0058a8">%s</div>' % escape(wording.fix(group)) if wording.fix(group) else \
+        '<div style="color:#4c6077">%s</div>' % wording.NO_FIX if group.count == 1 else ""
+    return """
+<tr><td style="padding:0 24px 12px"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#ffffff"><tr>
+<td width="104" valign="top" bgcolor="%s" style="background:%s;color:%s;padding:14px;%s">
+<div style="font-size:12px;font-weight:700">%s</div><div style="font-size:34px;line-height:40px;font-weight:800">%s</div>
+<div style="font-size:12px;font-weight:700">%s</div></td>
+<td valign="top" style="padding:14px 18px;color:#00203f;font-size:14px;line-height:21px;%s">
+<div style="font-size:17px;font-weight:800;text-transform:uppercase">%s</div><div>%s</div>%s
+<div style="color:#4c6077;font-size:13px">%s</div></td></tr></table></td></tr>""" % (
+        color, color, ink, _FONT, label, wording.score(group), "Exploitée" if wording.exploited(group) else "&nbsp;",
+        _FONT, escape(group.techno), escape(wording.title(group)),
+        fix,
+        "<br>".join(_cve_html(cve, group) for cve in group.cves))
+
+
+def render_html(groups: list[AlertGroup]) -> str:
+    return """<!DOCTYPE html><html lang="fr"><body style="margin:0;background:#e8eef5">
+<table role="presentation" width="100%%" cellpadding="0" cellspacing="0" bgcolor="#e8eef5"><tr><td align="center">
+<table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%%">
+<tr><td bgcolor="#00203f" style="background:#00203f;border-bottom:4px solid #e1cf17;padding:16px 24px;color:#ffffff;font-size:18px;font-weight:800;%s">GARDIAVE</td></tr>
+<tr><td style="padding:24px 24px 16px;color:#00203f;font-size:24px;line-height:30px;font-weight:800;%s">%s</td></tr>%s
+<tr><td style="padding:8px 24px 32px"><a href="%s/alertes" style="display:inline-block;background:#01315f;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:13px 22px;%s">Traiter dans Gardiave</a></td></tr>
+</table></td></tr></table></body></html>""" % (
+        _FONT, _FONT, escape(wording.headline(groups)), "".join(_group_html(g) for g in wording.worst_first(groups)),
+        escape(config.PUBLIC_BASE_URL.rstrip("/")), _FONT)
 
 
 class MailNotifier(Notifier):
@@ -40,12 +87,12 @@ class MailNotifier(Notifier):
 
     def send(self, groups: list[AlertGroup]) -> Receipt:
         msg = EmailMessage()
-        total = sum(g.count for g in groups)
         worst = "P0" if any(g.priority == "P0" for g in groups) else "P1"
-        msg["Subject"] = "[Gardiave %s] %d techno(s), %d faille(s)" % (worst, len(groups), total)
+        msg["Subject"] = "[Gardiave %s] %s" % (worst, wording.headline(groups))
         msg["From"] = config.MAIL_FROM
         msg["To"] = config.MAIL_TO
         msg.set_content(render_text(groups))
+        msg.add_alternative(render_html(groups), subtype="html")
         try:
             with smtplib.SMTP(config.SMTP_HOST, config.SMTP_PORT, timeout=20) as smtp:
                 if config.SMTP_STARTTLS:

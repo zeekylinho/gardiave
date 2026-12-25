@@ -9,6 +9,16 @@ import { PageHead } from "./parts";
 function Row({ account, run }: { account: Account; run: (action: () => Promise<unknown>) => Promise<boolean> }) {
   const [password, setPassword] = useState<string | null>(null);
   const { username } = account;
+  const remove = () => window.confirm(`Supprimer le compte ${username} ?`) && run(() => deleteUser(username));
+  if (account.entra) {
+    return (
+      <li>
+        <span className="who"><strong>{account.display_name}</strong><span className="dim">{username}, depuis le {formatDate(account.created_at)}</span></span>
+        <span className="tag">Entra ID, {account.role === "admin" ? "administrateur" : "membre"}</span>
+        <button className="danger" title="Il reviendra à sa prochaine connexion s'il garde son rôle chez Microsoft" onClick={remove}>Supprimer</button>
+      </li>
+    );
+  }
   return (
     <li>
       <span className="who"><strong>{account.display_name}</strong><span className="dim">{username}, depuis le {formatDate(account.created_at)}</span></span>
@@ -19,8 +29,7 @@ function Row({ account, run }: { account: Account; run: (action: () => Promise<u
             <option value="member">Membre</option><option value="admin">Administrateur</option>
           </select>
           <button onClick={() => setPassword("")}>Changer le mot de passe</button>
-          <button className="danger" onClick={() =>
-            window.confirm(`Supprimer le compte ${username} ?`) && run(() => deleteUser(username))}>Supprimer</button>
+          <button className="danger" onClick={remove}>Supprimer</button>
         </>
       ) : (
         <form className="row" onSubmit={async (e) => {

@@ -98,4 +98,9 @@ SECRET_KEY = os.environ.get("SECRET_KEY", "").strip()
 # 1 = consultation sans connexion (usage local). A mettre a 0 des que l'outil est
 # partage : l'inventaire et les alertes ouvertes disent ou frapper.
 PUBLIC_READ = os.environ.get("PUBLIC_READ", "1") in ("1", "true", "True")
+# Connexion Microsoft Entra ID, active quand les trois premieres valeurs sont la.
+ENTRA_TENANT_ID = os.environ.get("ENTRA_TENANT_ID", "").strip()
+ENTRA_CLIENT_ID = os.environ.get("ENTRA_CLIENT_ID", "").strip()
+ENTRA_CLIENT_SECRET = os.environ.get("ENTRA_CLIENT_SECRET", "").strip()
+ENTRA_AUTHORITY = os.environ.get("ENTRA_AUTHORITY", "").strip() or "https://login.microsoftonline.com"
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))
