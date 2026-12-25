@@ -628,7 +628,8 @@ def create_app():
             for cve_id in ids:
                 if con.execute("SELECT 1 FROM alerts WHERE cve_id=?", (cve_id,)).fetchone() is None:
                     raise HTTPException(status_code=404, detail="alerte inconnue : %s" % cve_id)
-            return {"items": [tracking.set_status(con, c, status, by=user["name"], note=note) for c in ids]}
+            return {"items": [tracking.set_status(con, c, status, by=user["name"], note=note,
+                                                  undo=payload.get("undo") is True) for c in ids]}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc))
         finally:

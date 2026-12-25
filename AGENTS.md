@@ -14,7 +14,7 @@
   - `app/notify/` : `teams.py` (bloc score : images de `assets/score`, dessinées par `tools/score_images.py`), `slack.py`, `discord.py`, `mail.py`.
   - `app/cli.py` : `setup`, `init`, `fetch`, `ingest`, `catalog`, `dry-run`, etc.
   - `app/db.py`, `app/config.py` : schéma SQLite et configuration par variable d'environnement.
-  - `ui/src` : interface React/Vite. `parts.tsx` porte les éléments partagés (score, menu, motif), `styles.css` les couleurs et les deux thèmes. `ui/dist` est construit dans l'image Docker et reste hors git.
+  - `ui/src` : interface React/Vite. `parts.tsx` porte les éléments partagés (score, menu, motif), `useTriage.tsx` les actions communes à la liste et au Kanban, `styles.css` les couleurs et les deux thèmes. `ui/dist` est construit dans l'image Docker et reste hors git.
   - `tests/` : pytest, fixtures dans `tests/fixtures/`.
   - `docs/` : captures d'écran et vidéo de démo, pas du code.
 

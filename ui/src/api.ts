@@ -56,8 +56,8 @@ export const deleteUser = (username: string) => request(`/users/${encodeURICompo
 export const getOverview = () => request<Overview>("/overview");
 export const getAlertGroups = (status: "open" | "closed") =>
   request<{ groups: AlertGroup[]; total: number }>(`/alerts?grouped=1&limit=500&status=${status}`);
-export const setAlertStatus = (cve_ids: string[], status: Status, note = "") =>
-  request("/alerts/status", "POST", { cve_ids, status, note });
+export const setAlertStatus = (cve_ids: string[], status: Status, note = "", undo = false) =>
+  request("/alerts/status", "POST", { cve_ids, status, note, undo });
 export const assignAlerts = (cve_ids: string[], to: string) =>
   request("/alerts/assign", "POST", { cve_ids, to });
 export const getCve = (id: string) => request<CveDetail>(`/api/cve/${encodeURIComponent(id)}`);

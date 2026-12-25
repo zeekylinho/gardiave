@@ -9,6 +9,7 @@ import { ChannelsView } from "./ChannelsView";
 import { CveView } from "./CveView";
 import { CycleView } from "./CycleView";
 import { plural } from "./format";
+import { KanbanView } from "./KanbanView";
 import { Logo, Menu, PageHead } from "./parts";
 import { ImportView } from "./ImportView";
 import { LoginDialog, LoginPage } from "./Login";
@@ -26,7 +27,10 @@ import { ThemeButton } from "./theme";
  *   Admin     comment ça tourne et qui y travaille, réservé aux administrateurs
  */
 const SECTIONS = [
-  { path: "/alertes", label: "Alertes", tabs: [] },
+  { path: "/alertes", label: "Alertes", tabs: [
+    { path: "/alertes", label: "Liste" },
+    { path: "/alertes/kanban", label: "Kanban" },
+  ] },
   { path: "/perimetre", label: "Périmètre", tabs: [
     { path: "/perimetre", label: "Familles" },
     { path: "/perimetre/import", label: "Importer un fichier" },
@@ -48,6 +52,7 @@ function Screen({ path, admin, onScopeChange }: { path: string; admin: boolean; 
   const cve = path.match(/^\/cve\/([A-Za-z0-9-]+)$/);
   if (cve) return <CveView key={cve[1]} cveId={cve[1]} admin={admin} />;
   switch (path) {
+    case "/alertes/kanban": return <KanbanView admin={admin} />;
     case "/perimetre": return <ScopeView onChange={onScopeChange} />;
     case "/perimetre/import": return <ImportView onChange={onScopeChange} />;
     case "/admin": return <AdminView />;
@@ -135,7 +140,7 @@ export default function App() {
       )}
 
       <main>
-        {section && section.tabs.length > 0 && !locked && (
+        {section && section.tabs.length > 0 && !locked && !path.startsWith("/cve/") && (
           <nav className="subtabs" aria-label={section.label}>
             {section.tabs.map((t) => (
               <Link key={t.path} to={t.path} className={path === t.path ? "subtab on" : "subtab"}

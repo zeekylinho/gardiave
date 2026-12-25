@@ -2,7 +2,7 @@
 import pytest
 from fastapi.testclient import TestClient
 
-from app import channels, config, db, notify, scheduler, settings
+from app import channels, config, db, notify, scheduler, settings, tracking
 from app.api import create_app
 
 ADMIN = {"X-Admin-Token": "s3cret"}
@@ -36,6 +36,17 @@ def _member(api):
 
 
 # --- connexion --------------------------------------------------------------
+
+def test_annuler_rend_l_alerte_a_son_responsable(tmp_path):
+    con = db.connect(tmp_path / "suivi.db")
+    db.init_db(con)
+    tracking.assign(con, "CVE-2026-0001", "Karim", by="admin")
+    tracking.set_status(con, "CVE-2026-0001", "patchee", by="Léa")
+    assert tracking.set_status(con, "CVE-2026-0001", "en_cours", by="Léa", undo=True)["by"] == "Karim"
+    assert tracking.statuses(con, ["CVE-2026-0001"])["CVE-2026-0001"]["updated_by"] == "Karim"
+    tracking.set_status(con, "CVE-2026-0001", "patchee", by="Karim")
+    assert tracking.set_status(con, "CVE-2026-0001", "en_cours", by="Léa")["by"] == "Léa"  # vraie reprise
+
 
 def test_connexion_et_deconnexion(api):
     assert api.get("/me").json()["user"] is None

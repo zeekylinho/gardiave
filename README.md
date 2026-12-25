@@ -277,6 +277,9 @@ Four sections, one URL per screen:
 - **Alertes**: triage, most severe first. Take an alert, mark it patched, ignore it with a
   reason, reopen it; every action can be undone from the toast. Filters live in the URL. An empty screen says whether it means "nothing to do", "nothing
   watched" or "sources are stale".
+- **Alertes > Kanban**: one card per CVE in four columns (to take, in progress, patched, ignored).
+  Drag a card or use its menu; ignoring asks for a reason, and undo gives an alert back to its
+  owner. Same URL scheme: `/alertes/kanban`.
 - **Périmètre**: *Familles* (one box per family, optional installed version) and *Importer
   un fichier* (`requirements.txt`, `package.json`, `composer.json`, `go.mod`, `Gemfile`,
   or a CSV with `techno` and `version` columns).
@@ -344,6 +347,8 @@ used for single-CVE enrichment.
 | One CVE | Cycles |
 |---|---|
 | ![CVE](docs/cve.png) | ![Cycles](docs/runs.png) |
+
+![Kanban](docs/kanban.png)
 
 | Admin dashboard | Teams card (Adaptive Cards renderer) |
 |---|---|

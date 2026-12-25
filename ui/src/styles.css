@@ -184,7 +184,7 @@ td { padding: 12px 18px 12px 0; border-top: 1px solid var(--line); vertical-alig
 
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 6px; }
 .filters select, .filters input { min-height: 46px; border: 0; border-radius: 6px; }
-.filters select { max-width: 178px; }
+.filters select { max-width: 215px; }
 .filters input { flex: 1 1 150px; }
 
 .score {
@@ -233,6 +233,28 @@ td { padding: 12px 18px 12px 0; border-top: 1px solid var(--line); vertical-alig
 .step-num { width: 36px; font: 800 32px/1 var(--text); text-align: center; }
 .steps .next .step-num { color: var(--yellow); }
 :root[data-theme="light"] .steps .next .step-num { color: inherit; }
+
+/* --- kanban ---------------------------------------------------------------- */
+
+.board { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.lane {
+  display: flex; flex-direction: column; gap: 10px; min-height: 340px; padding: 14px 10px; border-radius: 6px;
+  background: color-mix(in srgb, var(--card) 45%, var(--bg)); outline: 3px solid transparent; outline-offset: -3px;
+}
+.lane.over { outline-color: var(--yellow); }
+:root[data-theme="light"] .lane.over { outline-color: var(--navy); }
+.lane > :is(h2, p, a) { padding: 0 6px; }
+.ticket { position: relative; border-radius: 6px; background: var(--card); cursor: grab; }
+.ticket.dragged { opacity: 0.45; }
+.ticket > .score { flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; min-height: 48px; padding: 0 54px 0 14px; border-radius: 6px 6px 0 0; }
+.ticket > .score strong { font-size: 27px; line-height: 1; }
+.ticket > .menu { position: absolute; top: 2px; right: 2px; }
+.ticket > .menu > button { background: none; color: var(--navy-deep); }
+.ticket > .score.critical + .menu > button { color: #ffffff; }
+.ticket > .menu > .menu-list { left: auto; right: 0; }
+.ticket-body { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px 14px; font-size: 14px; }
+.ticket-body h3 { margin: 0; font-size: 16px; font-weight: 800; line-height: 1.2; text-transform: uppercase; overflow-wrap: anywhere; }
+.ticket-title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 
 /* --- fiche CVE ------------------------------------------------------------ */
 
@@ -368,6 +390,9 @@ dd { font-weight: 600; text-align: right; }
   .scope { display: none; }
   .columns, .hero { grid-template-columns: minmax(0, 1fr); }
   .tiles { grid-template-columns: 1fr 1fr; }
+  /* Une colonne après l'autre, la suivante dépasse pour montrer qu'on peut faire défiler. */
+  .board { grid-template-columns: repeat(4, min(310px, 82vw)); overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 12px; }
+  .lane { scroll-snap-align: start; }
   .hero > .score { flex-direction: row; flex-wrap: wrap; align-items: flex-end; border-radius: 6px 6px 0 0; }
   .score.big strong { font-size: clamp(84px, 19vw, 150px); }
 }

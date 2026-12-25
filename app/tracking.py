@@ -57,9 +57,23 @@ def statuses(con, cve_ids: list[str]) -> dict[str, dict]:
     return {row["cve_id"]: dict(row) for row in rows}
 
 
-def set_status(con, cve_id: str, status: str, by: str = "", note: str = "") -> dict:
+def last_owner(con, cve_id: str) -> str:
+    """Dernier responsable connu : celui qui l'a prise, ou a qui elle a ete confiee."""
+    for event in history(con, cve_id):
+        if event["action"] == "en cours":
+            return event["by"]
+        if event["action"].startswith("confiée à "):
+            return event["action"].removeprefix("confiée à ")
+    return ""
+
+
+def set_status(con, cve_id: str, status: str, by: str = "", note: str = "", undo: bool = False) -> dict:
+    """`undo` : retour en arriere. Une alerte « en cours » revient a son responsable, pas a celui qui annule."""
     if status not in STATUS_KEYS:
         raise ValueError("statut inconnu : %s" % status)
+    owner = last_owner(con, cve_id) if undo and status == "en_cours" else ""
+    if owner and owner != by:
+        return assign(con, cve_id, owner, by)
     con.execute(
         "INSERT INTO alert_states (cve_id, status, note, updated_by, updated_at) "
         "VALUES (?,?,?,?,?) ON CONFLICT(cve_id) DO UPDATE SET status=excluded.status, "

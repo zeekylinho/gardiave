@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { assignAlerts, getAlertGroups, getOverview, runCycleNow, setAlertStatus } from "./api";
+import { getAlertGroups, getOverview, runCycleNow } from "./api";
 import { SOURCE_LABEL, STATUS_LABEL, formatDate, plural } from "./format";
 import { AssignForm, IgnoreForm, Menu, PageHead, Score } from "./parts";
 import { Link } from "./router";
 import type { AlertGroup, CveBrief, Overview, Status } from "./types";
+import { useTriage } from "./useTriage";
 
 type Act = (cves: CveBrief[], status: Status, note?: string) => Promise<void>;
 /** Absent quand le compte n'est pas administrateur : lui seul distribue le travail. */
@@ -12,7 +13,7 @@ type Assign = ((cves: CveBrief[], to: string) => Promise<void>) | undefined;
 const isDone = (c: CveBrief) => c.status === "patchee" || c.status === "ignoree";
 
 /** Ce qu'il faut installer, en une phrase. */
-function Fix({ cve }: { cve: CveBrief }) {
+export function Fix({ cve }: { cve: CveBrief }) {
   const v = cve.version;
   if (v?.state === "affected") {
     return <p className="fix">Ta version {v.installed} est touchée{v.fix ? `. Passe en ${v.fix}` : ", sans correctif publié"}</p>;
@@ -197,7 +198,6 @@ export function AlertsView({ admin }: { admin: boolean }) {
   const [groups, setGroups] = useState<AlertGroup[] | null>(null);
   const [info, setInfo] = useState<Overview | null>(null);
   const [error, setError] = useState("");
-  const [last, setLast] = useState<{ before: CveBrief[]; text: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -209,6 +209,8 @@ export function AlertsView({ admin }: { admin: boolean }) {
       setError((e as Error).message);
     }
   }, [tab]);
+
+  const { act, assign, toast, error: refused, setError: setRefused } = useTriage(load);
 
   useEffect(() => {
     load();
@@ -228,43 +230,7 @@ export function AlertsView({ admin }: { admin: boolean }) {
     window.history.replaceState(null, "", window.location.pathname + (search ? `?${search}` : ""));
   }, [tab, follow, prio, techno, query]);
 
-  useEffect(() => {
-    if (!last) return;
-    const timer = setTimeout(() => setLast(null), 10_000);
-    return () => clearTimeout(timer);
-  }, [last]);
-
-  const act: Act = async (cves, status, note = "") => {
-    try {
-      await setAlertStatus(cves.map((c) => c.id), status, note);
-      setLast({ before: cves, text: `${cves.length > 1 ? `${cves.length} alertes` : cves[0].id} : ${STATUS_LABEL[status]}` });
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  const assign = async (cves: CveBrief[], to: string) => {
-    try {
-      await assignAlerts(cves.map((c) => c.id), to);
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  const undo = async () => {
-    if (!last) return;
-    setLast(null);
-    try {
-      for (const c of last.before) await setAlertStatus([c.id], c.status, c.note ?? "");
-      await load();
-    } catch (e) {
-      setError((e as Error).message);
-    }
-  };
-
-  const run = () => runCycleNow().then(() => setTimeout(load, 3000)).catch((e: Error) => setError(e.message));
+  const run = () => runCycleNow().then(() => setTimeout(load, 3000)).catch((e: Error) => setRefused(e.message));
 
   const technos = useMemo(() => Array.from(new Set((groups ?? []).map((g) => g.techno))).sort(), [groups]);
   const shown = useMemo(() => {
@@ -301,7 +267,7 @@ export function AlertsView({ admin }: { admin: boolean }) {
   return (
     <div className="page">
       <Banners info={info} />
-      {error && <p className="error" role="alert">{error}</p>}
+      {(refused || error) && <p className="error" role="alert">{refused || error}</p>}
 
       {tab === "closed" ? <PageHead title="Alertes traitées">Patchées, ou ignorées avec leur motif.</PageHead>
         : all.length === 0 ? <Empty info={info} onRun={run} />
@@ -358,9 +324,7 @@ export function AlertsView({ admin }: { admin: boolean }) {
         </p>
       )}
 
-      {last && (
-        <p className="toast" role="status">{last.text} <button className="link" onClick={undo}>Annuler</button></p>
-      )}
+      {toast}
     </div>
   );
 }
