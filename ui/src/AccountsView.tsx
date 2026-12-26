@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import type { FormEvent } from "react";
 import { createUser, deleteUser, getUsers, updateUser } from "./api";
 import type { Account } from "./api";
-import { formatDate } from "./format";
+import { formatDate, plural } from "./format";
 import { PageHead } from "./parts";
 
 /** Un compte : rôle, mot de passe, suppression. Changer l'un des deux premiers ferme ses sessions. */
@@ -10,25 +10,40 @@ function Row({ account, run }: { account: Account; run: (action: () => Promise<u
   const [password, setPassword] = useState<string | null>(null);
   const { username } = account;
   const remove = () => window.confirm(`Supprimer le compte ${username} ?`) && run(() => deleteUser(username));
-  if (account.entra) {
+  const who = (
+    <span className="who">
+      <strong>{account.display_name}</strong>
+      <span className="dim">{username}, depuis le {formatDate(account.created_at)}{account.source === "google" && ", connexion Google"}</span>
+    </span>
+  );
+  if (account.role === "pending") {
     return (
       <li>
-        <span className="who"><strong>{account.display_name}</strong><span className="dim">{username}, depuis le {formatDate(account.created_at)}</span></span>
-        <span className="tag">Entra ID, {account.role === "admin" ? "administrateur" : "membre"}</span>
+        {who}
+        <button className="primary" onClick={() => run(() => updateUser(username, { role: "member" }))}>Accepter</button>
+        <button className="danger" onClick={() => run(() => deleteUser(username))}>Refuser</button>
+      </li>
+    );
+  }
+  if (account.source === "entra") {
+    return (
+      <li>
+        {who}
+        <span className="dim">{account.role === "admin" ? "Administrateur" : "Membre"}, rôle donné par Entra ID</span>
         <button className="danger" title="Il reviendra à sa prochaine connexion s'il garde son rôle chez Microsoft" onClick={remove}>Supprimer</button>
       </li>
     );
   }
   return (
     <li>
-      <span className="who"><strong>{account.display_name}</strong><span className="dim">{username}, depuis le {formatDate(account.created_at)}</span></span>
+      {who}
       {password === null ? (
         <>
           <select aria-label={`Rôle de ${username}`} value={account.role}
             onChange={(e) => run(() => updateUser(username, { role: e.target.value }))}>
             <option value="member">Membre</option><option value="admin">Administrateur</option>
           </select>
-          <button onClick={() => setPassword("")}>Changer le mot de passe</button>
+          {account.source === "local" && <button onClick={() => setPassword("")}>Changer le mot de passe</button>}
           <button className="danger" onClick={remove}>Supprimer</button>
         </>
       ) : (
@@ -75,6 +90,7 @@ export function AccountsView() {
     if (await run(() => createUser(draft))) setDraft(EMPTY);
   };
 
+  const waiting = (accounts ?? []).filter((a) => a.role === "pending");
   return (
     <div className="page">
       <PageHead title="Comptes">
@@ -83,9 +99,17 @@ export function AccountsView() {
       {error && <p className="error" role="alert">{error}</p>}
       {accounts && (
         <>
+          {waiting.length > 0 && (
+            <>
+              <h2>{plural(waiting.length, "demande")} à examiner</h2>
+              <p className="dim">Une fois acceptée, la personne est membre. Tu peux ensuite la passer administrateur.</p>
+              <ul className="accounts">{waiting.map((a) => <Row key={a.username} account={a} run={run} />)}</ul>
+              <h2 className="section-title">Comptes ouverts</h2>
+            </>
+          )}
           <ul className="accounts">
             <li><span className="who"><strong>admin</strong><span className="dim">compte de secours, son mot de passe est dans le fichier .env</span></span></li>
-            {accounts.map((a) => <Row key={a.username} account={a} run={run} />)}
+            {accounts.filter((a) => a.role !== "pending").map((a) => <Row key={a.username} account={a} run={run} />)}
           </ul>
           <form className="panel" onSubmit={submit}>
             <h2>Ajouter un compte</h2>

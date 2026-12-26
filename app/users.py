@@ -19,6 +19,8 @@ from . import db, util
 log = logging.getLogger(__name__)
 
 ROLES = ("admin", "member")
+PENDING = "pending"  # compte demande, pas encore accepte : aucune session possible
+MAX_PENDING = 50
 ITERATIONS = 200_000
 
 
@@ -51,29 +53,46 @@ def create_user(con, username: str, password: str, display_name: str = "",
     return {"username": username.strip().lower(), "role": role, "team": team}
 
 
-def from_entra(con, identity: dict) -> tuple[dict, bool]:
-    """Compte Gardiave d'une personne connectee par Entra ID, cree a sa premiere visite.
+def request_account(con, username: str, password: str, display_name: str = "") -> None:
+    """Compte demande depuis l'ecran de connexion. Un administrateur l'accepte ou le refuse."""
+    if con.execute("SELECT COUNT(*) FROM users WHERE role = ?", (PENDING,)).fetchone()[0] >= MAX_PENDING:
+        raise ValueError("trop de demandes en attente, préviens un administrateur")
+    create_user(con, username, password, display_name)
+    con.execute("UPDATE users SET role = ? WHERE username = ?", (PENDING, username.strip().lower()))
+    con.commit()
 
-    On la reconnait a son `oid`, jamais a son nom : un compte local du meme nom n'est pas a elle.
-    Rend le compte et s'il vient d'etre cree.
+
+SUBJECTS = {"entra": "entra_oid", "google": "google_sub"}
+
+
+def from_sso(con, provider: str, identity: dict) -> tuple[dict, bool]:
+    """Compte Gardiave d'une personne connectee par Entra ID ou Google, cree a sa premiere visite.
+
+    On la reconnait a son identifiant chez le fournisseur, jamais a son nom : un compte du meme
+    nom venu d'ailleurs n'est pas a elle. Rend le compte et s'il vient d'etre cree.
     """
-    known = con.execute("SELECT username FROM users WHERE entra_oid = ?", (identity["oid"],)).fetchone()
-    taken = con.execute("SELECT 1 FROM users WHERE username = ? AND entra_oid IS NOT ?",
-                        (identity["username"], identity["oid"])).fetchone()
+    column = SUBJECTS[provider]
+    known = con.execute("SELECT username, role FROM users WHERE %s = ?" % column, (identity["subject"],)).fetchone()
+    taken = con.execute("SELECT 1 FROM users WHERE username = ? AND %s IS NOT ?" % column,
+                        (identity["username"], identity["subject"])).fetchone()
     if taken or identity["username"] == "admin":
         raise ValueError("un autre compte porte déjà l'identifiant %s" % identity["username"])
+    role = identity["role"] or (known["role"] if known else PENDING)
     if known:
-        con.execute("UPDATE users SET username = ?, display_name = ?, role = ? WHERE entra_oid = ?",
-                    (identity["username"], identity["name"], identity["role"], identity["oid"]))
+        con.execute("UPDATE users SET username = ?, display_name = ?, role = ? WHERE %s = ?" % column,
+                    (identity["username"], identity["name"], role, identity["subject"]))
         # Le role vient d'etre relu chez Microsoft : les sessions ouvertes avec l'ancien tombent.
         con.execute("DELETE FROM sessions WHERE username = ? AND (role <> ? OR username <> ?)",
-                    (known["username"], identity["role"], identity["username"]))
+                    (known["username"], role, identity["username"]))
     else:
-        con.execute("INSERT INTO users (username, display_name, password_hash, role, entra_oid, created_at) "
-                    "VALUES (?,?,'',?,?,?)", (identity["username"], identity["name"], identity["role"],
-                                              identity["oid"], util.iso(util.now_utc())))
+        if role == PENDING and con.execute("SELECT COUNT(*) FROM users WHERE role = ?",
+                                           (PENDING,)).fetchone()[0] >= MAX_PENDING:
+            raise ValueError("trop de demandes en attente")
+        con.execute("INSERT INTO users (username, display_name, password_hash, role, %s, created_at) "
+                    "VALUES (?,?,'',?,?,?)" % column, (identity["username"], identity["name"], role,
+                                                       identity["subject"], util.iso(util.now_utc())))
     con.commit()
-    return {"username": identity["username"], "role": identity["role"], "name": identity["name"]}, not known
+    return {"username": identity["username"], "role": role, "name": identity["name"]}, not known
 
 
 def authenticate(con, username: str, password: str) -> dict | None:
@@ -86,7 +105,8 @@ def authenticate(con, username: str, password: str) -> dict | None:
 
 
 def list_users(con) -> list[dict]:
-    rows = con.execute("SELECT username, display_name, role, team, created_at, entra_oid IS NOT NULL AS entra FROM users "
+    rows = con.execute("SELECT username, display_name, role, team, created_at, CASE WHEN entra_oid IS NOT NULL THEN 'entra' "
+                       "WHEN google_sub IS NOT NULL THEN 'google' ELSE 'local' END AS source FROM users "
                        "ORDER BY username").fetchall()
     return [dict(row) for row in rows]
 
@@ -98,11 +118,13 @@ def update_user(con, username: str, role: str = "", password: str = "") -> bool:
         raise ValueError("rôle inconnu : %s" % role)
     if password and len(password) < 8:
         raise ValueError("mot de passe trop court (8 caractères minimum)")
-    row = con.execute("SELECT entra_oid FROM users WHERE username = ?", (username,)).fetchone()
+    row = con.execute("SELECT entra_oid, google_sub FROM users WHERE username = ?", (username,)).fetchone()
     if row is None:
         return False
     if row["entra_oid"]:
         raise ValueError("compte Entra ID : son rôle et son mot de passe se changent chez Microsoft")
+    if row["google_sub"] and password:
+        raise ValueError("compte Google : il n'a pas de mot de passe ici")
     if role:
         con.execute("UPDATE users SET role = ? WHERE username = ?", (role, username))
     if password:

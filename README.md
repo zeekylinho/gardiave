@@ -49,7 +49,8 @@ as P0.
 | **Vendor advisories** (CERT-FR, oss-sec, Debian, Ubuntu, Red Hat, WordPress, Python), matched to your scope, no push yet | done |
 | **Export** to Markdown and PDF | done |
 | **Accounts** (admin and member roles, sessions, who did what) | done |
-| **Microsoft Entra ID sign-in** (OpenID Connect), roles assigned in Azure | done, not yet tried on a real tenant |
+| **Microsoft Entra ID and Google sign-in** (OpenID Connect) | done, not yet tried on a real tenant |
+| **Account requests** from the sign-in screen, approved by an admin | done |
 | **Kanban board** and assignment to a colleague | done |
 | **Admin dashboard** and audit trail | done |
 | **CVE detail page** | done |
@@ -224,7 +225,8 @@ A `202` from the server means the card was accepted.
 ## Security
 
 Writes need an account. `admin` signs in with `ADMIN_PASSWORD`; other accounts are created
-in *Admin > Comptes*. A member handles alerts and runs cycles, an admin also assigns them,
+in *Admin > Comptes*, or requested from the sign-in screen. A request opens nothing until an
+admin accepts it; requests share the login rate limit and at most 50 can wait. A member handles alerts and runs cycles, an admin also assigns them,
 changes the scope, the channels and the thresholds, and manages accounts. Changing a role or a
 password closes that account's sessions. Admin actions are kept in the `audit` table. Sessions live in an `HttpOnly` cookie, only their
 hash is stored, and ten failed attempts from one address lock it out for five minutes.
@@ -262,6 +264,23 @@ Entra object ID, never on the e-mail address, so a local account with the same n
 taken over. `admin` and its password keep working if Entra is down. When a sign-in fails, the
 server log carries Microsoft's `AADSTS` code.
 
+### Google
+
+1. Google Cloud console > *APIs & Services* > *Credentials* > *Create OAuth client ID*, type
+   **Web application**. Authorised redirect URI: `https://<gardiave>/auth/google/callback`
+   (`http://localhost:8080/auth/google/callback` when testing).
+2. In `.env`, then restart:
+
+```bash
+GOOGLE_CLIENT_ID=...
+GOOGLE_CLIENT_SECRET=...
+GOOGLE_DOMAIN=example.com   # optional: only this Google Workspace organisation
+```
+
+Google carries no role, so a new person lands in *Admin > Comptes* as a request. Without
+`GOOGLE_DOMAIN` anyone with a Google account can send one: set it whenever you can. It is
+checked against the signed `hd` claim, not the end of the e-mail address.
+
 Webhook URLs and the SMTP password are encrypted in SQLite and never returned by the API.
 The key derives from `SECRET_KEY`, or from `ADMIN_PASSWORD` when it is empty, in which case
 changing the password unlinks the channels.
@@ -279,7 +298,8 @@ Writes require a session or `X-Admin-Token`. Reads too when `PUBLIC_READ=0`.
 | GET | `/health` | liveness, and whether the data is fresh |
 | GET | `/overview` | scope, sources, channels, last cycle |
 | POST | `/login`, `/logout`; GET `/me` | session |
-| GET | `/auth/entra/login`, `/auth/entra/callback` | Microsoft sign-in |
+| POST | `/signup` | request an account, pending until an admin accepts |
+| GET | `/auth/{entra,google}/login`, `/auth/{entra,google}/callback` | Microsoft and Google sign-in |
 | GET | `/api/admin/overview` | admin dashboard: to-do, workload, channels, sources, activity |
 | GET / POST | `/users`; PATCH / DELETE `/users/{username}` | accounts, role, password |
 | GET / PUT | `/settings`; POST `/settings/preview` | thresholds, hours, SMTP (admin) |
@@ -321,8 +341,9 @@ Four sections, one URL per screen:
   workload per person, channels, sources, recent activity), *Comptes*, *Canaux*, *Cycle et
   horaires* (frequency, hours, source health), *Seuils*.
 
-Navy by default, with a light theme one click away (kept per browser). Cards follow the CVSS
-scale: red from 9, orange from 7, yellow from 4, light blue below. Montserrat (OFL) is bundled:
+Navy by default, with a light theme one click away (kept per browser). Scores follow the CVSS
+scale: red from 9, orange from 7, yellow from 4, light blue below. The alert list is one table
+with aligned columns, not a stack of cards; only Kanban tickets are boxes, because they move. Montserrat (OFL) is bundled:
 the UI makes no external request.
 
 ### Responsive
@@ -362,7 +383,7 @@ used for single-CVE enrichment.
 | `test_acceptance.py` | real CVE v5 records and real EPSS scores: TeamViewer in P0, the November PHP wave in P1, PHP2Shell in P0 via KEV, idempotence, novelty gate, FrankenPHP excluded from `php` |
 | `test_fiabilite.py` | sources that no longer overwrite each other, per-channel delivery, P1 to P0 escalation, night and weekend, failing sources |
 | `test_perimetre.py` | families, version verdicts, manifest import, advisories |
-| `test_entra.py` | Microsoft sign-in: roles, forged or replayed tokens, account matching |
+| `test_sso.py` | Microsoft and Google sign-in, forged or replayed tokens, account requests |
 | `test_categories.py` | picker categories, vendor aliases |
 | `test_acces.py` | sessions, roles, rate limit, private read, settings, triage |
 | `test_scoring*.py` | every rule at its exact threshold (0.899 vs 0.9, CVSS 10 fresh vs mature), signal combinations, score ordering |
@@ -415,7 +436,7 @@ app/
   osv.py        library advisories
   versions.py   installed version against affected ranges
   auth.py       sessions and roles
-  entra.py      Microsoft Entra ID sign-in
+  sso.py        Microsoft Entra ID and Google sign-in
   families.py   catalogue grouped into families
   categories.py families grouped into categories
   admin.py      admin dashboard and audit trail

@@ -41,7 +41,8 @@ def _median_take(con, since: str) -> float | None:
 
 def _people(con, opened: list, since: str) -> list[dict]:
     """Une ligne par compte, plus les noms qui n'en ont plus mais tiennent encore une alerte."""
-    accounts = {u["display_name"] or u["username"]: u["role"] for u in users.list_users(con)}
+    accounts = {u["display_name"] or u["username"]: u["role"] for u in users.list_users(con)
+                if u["role"] != users.PENDING}
     accounts = {"admin": "admin", **accounts}
     load = Counter(row["updated_by"] for row in opened if row["status"] == "en_cours" and row["updated_by"])
     done = {r["by"]: r["n"] for r in con.execute(
@@ -87,6 +88,10 @@ def _todo(con, opened: list, sources: list, linked: list, run: dict) -> list[dic
     if late:
         add("warn", "%d P0 sans responsable depuis plus de 24 h" % late,
             "/alertes?suivi=a-prendre&priorite=P0", "Les répartir")
+    waiting = sum(1 for u in users.list_users(con) if u["role"] == users.PENDING)
+    if waiting:
+        add("warn", "%d demande%s de compte à examiner" % (waiting, "s" if waiting > 1 else ""),
+            "/admin/comptes", "Voir les demandes")
     if config.PUBLIC_READ:
         add("info", "Les alertes et le périmètre se lisent sans connexion (PUBLIC_READ=1 dans le .env)",
             "/admin/comptes", "Voir les comptes")

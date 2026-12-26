@@ -103,4 +103,8 @@ ENTRA_TENANT_ID = os.environ.get("ENTRA_TENANT_ID", "").strip()
 ENTRA_CLIENT_ID = os.environ.get("ENTRA_CLIENT_ID", "").strip()
 ENTRA_CLIENT_SECRET = os.environ.get("ENTRA_CLIENT_SECRET", "").strip()
 ENTRA_AUTHORITY = os.environ.get("ENTRA_AUTHORITY", "").strip() or "https://login.microsoftonline.com"
+# Connexion Google. GOOGLE_DOMAIN la reserve a une organisation Google Workspace.
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+GOOGLE_DOMAIN = os.environ.get("GOOGLE_DOMAIN", "").strip().lower()
 SESSION_HOURS = float(os.environ.get("SESSION_HOURS", "12"))

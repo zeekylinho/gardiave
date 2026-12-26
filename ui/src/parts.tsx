@@ -78,7 +78,7 @@ export function AssignForm({ onAssign, onCancel }: { onAssign: (username: string
   const [error, setError] = useState("");
   useEffect(() => {
     getUsers().then((d) => setPeople((admin) =>
-      [...d.users.map((u) => ({ username: u.username, name: u.display_name || u.username })), admin[0]]))
+      [...d.users.filter((u) => u.role !== "pending").map((u) => ({ username: u.username, name: u.display_name || u.username })), admin[0]]))
       .catch((e: Error) => setError(e.message));
   }, []);
   return (

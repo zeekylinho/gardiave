@@ -165,6 +165,7 @@ MIGRATIONS = [
     ("cves", "epss_p0_date", "TEXT"),
     # Identifiant Entra ID du compte. Vide = compte local, avec mot de passe.
     ("users", "entra_oid", "TEXT"),
+    ("users", "google_sub", "TEXT"),
 ]
 
 

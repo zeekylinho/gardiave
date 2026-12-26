@@ -12,7 +12,7 @@ import { plural } from "./format";
 import { KanbanView } from "./KanbanView";
 import { Logo, Menu, PageHead } from "./parts";
 import { ImportView } from "./ImportView";
-import { ENTRA_ERRORS, LoginDialog, LoginPage } from "./Login";
+import { SSO_ERRORS, LoginDialog, LoginPage } from "./Login";
 import { Link, usePath } from "./router";
 import { RunsView } from "./RunsView";
 import { ThresholdsView } from "./ThresholdsView";
@@ -72,7 +72,7 @@ export default function App() {
   const [scope, setScope] = useState<number | null>(null);
   const [asking, setAsking] = useState(false);
   // Lu une fois : les filtres des alertes réécrivent ensuite l'URL.
-  const [refused] = useState(() => ENTRA_ERRORS[new URLSearchParams(window.location.search).get("connexion") ?? ""] ?? "");
+  const [refused] = useState(() => SSO_ERRORS[new URLSearchParams(window.location.search).get("connexion") ?? ""] ?? "");
   const answer = useRef<(ok: boolean) => void>(() => {});
 
   const loadMe = useCallback(() => getMe().then(setMe).catch(() => {}), []);
@@ -98,7 +98,7 @@ export default function App() {
   }, [canRead, loadScope]);
 
   if (!me) return null;
-  if (!canRead) return <LoginPage entra={me.entra} error={refused} onDone={loadMe} />;
+  if (!canRead) return <LoginPage sso={me.sso} error={refused} onDone={loadMe} />;
 
   const closeLogin = async (ok: boolean) => {
     setAsking(false);
@@ -135,7 +135,7 @@ export default function App() {
         </div>
       </header>
 
-      {refused && !me.user && <p className="banner bad" role="alert">{refused}</p>}
+      {refused && !me.user && <p className={refused === SSO_ERRORS.attente ? "banner" : "banner bad"} role="alert">{refused}</p>}
       {!me.writable && (
         <p className="banner">
           Lecture seule : définis <code>ADMIN_PASSWORD</code> dans le fichier .env pour pouvoir modifier.
@@ -160,7 +160,7 @@ export default function App() {
           </div>
         ) : <Screen path={path} admin={admin} onScopeChange={loadScope} />}
       </main>
-      {asking && <LoginDialog entra={me.entra} onClose={closeLogin} />}
+      {asking && <LoginDialog sso={me.sso} onClose={closeLogin} />}
     </div>
   );
 }

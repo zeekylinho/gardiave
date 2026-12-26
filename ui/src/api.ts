@@ -16,7 +16,7 @@ async function request<T>(path: string, method = "GET", body?: unknown, retry = 
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   // Une action sans session ouvre la connexion, puis reprend là où on en était.
-  if (res.status === 401 && retry && path !== "/login" && (await askLogin())) {
+  if (res.status === 401 && retry && path !== "/login" && path !== "/signup" && (await askLogin())) {
     return request<T>(path, method, body, false);
   }
   if (!res.ok) {
@@ -28,15 +28,18 @@ async function request<T>(path: string, method = "GET", body?: unknown, retry = 
 
 // --- session --------------------------------------------------------------
 
+export type Provider = "entra" | "google";
 export interface Me {
   user: User | null;
   public_read: boolean;
   writable: boolean;
-  entra: boolean;
+  sso: Provider[];
 }
 export const getMe = () => request<Me>("/me");
 export const login = (username: string, password: string) =>
   request<{ user: User }>("/login", "POST", { username, password });
+export const signup = (request_: { username: string; display_name: string; password: string }) =>
+  request("/signup", "POST", request_);
 export const logout = () => request("/logout", "POST");
 
 export interface Account {
@@ -44,7 +47,7 @@ export interface Account {
   display_name: string;
   role: string;
   created_at: string;
-  entra: 0 | 1;
+  source: Provider | "local";
 }
 export const getUsers = () => request<{ users: Account[] }>("/users");
 export const createUser = (user: { username: string; display_name: string; password: string; role: string }) =>

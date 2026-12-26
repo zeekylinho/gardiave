@@ -107,10 +107,6 @@ export function KanbanView({ admin }: { admin: boolean }) {
                 <article key={c.id} className={dragged?.id === c.id ? "ticket dragged" : "ticket"} draggable={asking?.id !== c.id}
                   onDragStart={(e) => { e.dataTransfer.effectAllowed = "move"; e.dataTransfer.setData("text/plain", c.id); setDragged(c); }}
                   onDragEnd={() => { setDragged(null); setOver(null); }}>
-                  <header className={`score ${closed ? "done" : severity(c.cvss)}`}>
-                    <strong aria-label={c.cvss === null ? "CVSS non évalué" : `CVSS ${c.cvss.toFixed(1)}`}>{c.cvss?.toFixed(1) ?? "?"}</strong>
-                    <span>{c.priority}{c.kev && ", exploitée"}</span>
-                  </header>
                   <Menu label={`Déplacer ${c.id}`}>
                     {COLUMNS.filter((to) => to.status !== c.status).map((to) => (
                       <button key={to.status} onClick={() => move(c, to.status)}>{to.move}</button>
@@ -118,13 +114,18 @@ export function KanbanView({ admin }: { admin: boolean }) {
                     {admin && !closed && <button onClick={() => setAsking({ id: c.id, what: "assign" })}>Confier à…</button>}
                   </Menu>
                   <div className="ticket-body">
-                    <h3>{c.technos.join(", ")}</h3>
+                    <h3>
+                      <span className={`score mark ${closed ? "done" : severity(c.cvss)}`}
+                        aria-label={c.cvss === null ? "CVSS non évalué" : `CVSS ${c.cvss.toFixed(1)}`}>{c.cvss?.toFixed(1) ?? "?"}</span>
+                      {c.technos.join(", ")}
+                    </h3>
                     <p className="ticket-title">{c.title ?? "Sans titre"}</p>
                     {!closed && <Fix cve={c} />}
                     <p className="alert-meta">
                       <Link to={`/cve/${c.id}`} draggable={false}>{c.id}</Link>
-                      {c.escalated && <span className="tag">aggravée</span>}
-                      {c.status !== "nouvelle" && c.updated_by && <span className="tag">{c.updated_by}</span>}
+                      {c.kev && !closed && <span>exploitée</span>}
+                      {c.escalated && <span>aggravée</span>}
+                      {c.status !== "nouvelle" && c.updated_by && <span className="who-is">{c.updated_by}</span>}
                       {closed && <span>{formatDate(c.updated_at)}</span>}
                     </p>
                     {c.note && <p className="dim">{c.note}</p>}

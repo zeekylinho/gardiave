@@ -10,8 +10,9 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import (admin, advisories, auth, channels, config, db, detect, entra, export,
-               incremental, pipeline, scheduler, settings, tracking, users, util, versions)
+from . import (admin, advisories, auth, channels, config, db, detect, export,
+               incremental, pipeline, scheduler, settings, sso, tracking, users, util,
+               versions)
 
 APP_DIR = Path(__file__).resolve().parent
 UI_DIST = APP_DIR.parent / "ui" / "dist"
@@ -102,8 +103,8 @@ def create_app():
     async def private_read(request: Request, call_next):
         """Avec PUBLIC_READ=0, tout est ferme sauf l'interface et la connexion."""
         path = request.url.path
-        open_path = path in ("/", "/health", "/login", "/logout", "/me") or \
-            path.startswith(("/assets/", "/app", "/cve/", "/auth/entra/") + UI_PATHS)
+        open_path = path in ("/", "/health", "/login", "/logout", "/me", "/signup") or \
+            path.startswith(("/assets/", "/app", "/cve/", "/auth/") + UI_PATHS)
         if not config.PUBLIC_READ and not open_path and guard.identify(request) is None:
             return JSONResponse({"detail": "connexion requise"}, status_code=401)
         return await call_next(request)
@@ -113,7 +114,7 @@ def create_app():
     def me(request: Request):
         user = guard.identify(request)
         return {"user": user, "public_read": config.PUBLIC_READ, "writable": bool(config.ADMIN_PASSWORD),
-                "entra": entra.enabled()}
+                "sso": sso.enabled()}
 
     @app.post("/login")
     def login(payload: dict, request: Request, response: Response):
@@ -124,40 +125,68 @@ def create_app():
                             max_age=int(config.SESSION_HOURS * 3600))
         return {"user": user}
 
-    @app.get("/auth/entra/login", include_in_schema=False)
-    def entra_login(back: str = "/alertes"):
-        if not entra.enabled():
-            raise HTTPException(status_code=404, detail="connexion Microsoft non configurée")
-        url, cookie = entra.start(back)
-        response = RedirectResponse(url, status_code=303)
-        # `lax` : le navigateur revient de chez Microsoft, un cookie `strict` ne suivrait pas.
-        response.set_cookie(entra.COOKIE, cookie, httponly=True, samesite="lax", path="/auth/entra",
-                            secure=config.PUBLIC_BASE_URL.startswith("https://"), max_age=entra.COOKIE_SECONDS)
-        return response
-
-    @app.get(entra.CALLBACK, include_in_schema=False)
-    def entra_callback(request: Request, state: str = "", code: str = ""):
-        if not entra.enabled():
-            raise HTTPException(status_code=404, detail="connexion Microsoft non configurée")
+    @app.post("/signup", status_code=202)
+    def signup(payload: dict, request: Request):
+        """Demande de compte. Rien ne s'ouvre avant l'accord d'un administrateur."""
+        if not config.ADMIN_PASSWORD:
+            raise HTTPException(status_code=503, detail="ADMIN_PASSWORD non configuré : création de compte désactivée")
+        guard.attempt(request)
+        username, name = _text(payload, "username", 60).lower(), _text(payload, "display_name", 80)
+        password = payload.get("password")
+        if not username or username == "admin":
+            raise HTTPException(status_code=400, detail="identifiant vide ou réservé")
         con = db.connect()
         try:
-            identity, back = entra.finish(request.cookies.get(entra.COOKIE), state, code)
-            user, created = users.from_entra(con, identity)
+            users.request_account(con, username, password if isinstance(password, str) else "", name)
+            admin.record(con, {"name": name or username}, "compte %s demandé" % username)
+            return {"pending": True}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        except sqlite3.IntegrityError:
+            raise HTTPException(status_code=409, detail="cet identifiant existe déjà")
+        finally:
+            con.close()
+
+    def _sso(name: str) -> sso.Provider:
+        found = sso.provider(name)
+        if found is None:
+            raise HTTPException(status_code=404, detail="connexion non configurée")
+        return found
+
+    @app.get("/auth/{name}/login", include_in_schema=False)
+    def sso_login(name: str, back: str = "/alertes"):
+        url, cookie = sso.start(_sso(name), back)
+        response = RedirectResponse(url, status_code=303)
+        # `lax` : le navigateur revient de chez le fournisseur, un cookie `strict` ne suivrait pas.
+        response.set_cookie(sso.COOKIE, cookie, httponly=True, samesite="lax", path="/auth/%s" % name,
+                            secure=config.PUBLIC_BASE_URL.startswith("https://"), max_age=sso.COOKIE_SECONDS)
+        return response
+
+    @app.get("/auth/{name}/callback", include_in_schema=False)
+    def sso_callback(name: str, request: Request, state: str = "", code: str = ""):
+        who = _sso(name)
+        con = db.connect()
+        try:
+            identity, back = sso.finish(who, request.cookies.get(sso.COOKIE), state, code)
+            user, created = users.from_sso(con, name, identity)
             if created:
-                admin.record(con, user, "compte créé depuis Entra ID, %s"
-                             % ("administrateur" if user["role"] == "admin" else "membre"))
+                admin.record(con, user, "compte %s depuis %s" % (
+                    "demandé" if user["role"] == users.PENDING else "créé",
+                    {"entra": "Entra ID", "google": "Google"}[name]))
+            if user["role"] == users.PENDING:
+                raise sso.Refused("attente")
             response = RedirectResponse(back, status_code=303)
             response.set_cookie(auth.COOKIE, auth.open_session(con, user["username"], user["role"]),
                                 httponly=True, samesite="strict",
                                 secure=config.PUBLIC_BASE_URL.startswith("https://"),
                                 max_age=int(config.SESSION_HOURS * 3600))
-        except entra.Refused as refused:
+        except sso.Refused as refused:
             response = RedirectResponse("/alertes?connexion=%s" % refused, status_code=303)
         except ValueError:
             response = RedirectResponse("/alertes?connexion=doublon", status_code=303)
         finally:
             con.close()
-        response.delete_cookie(entra.COOKIE, path="/auth/entra")
+        response.delete_cookie(sso.COOKIE, path="/auth/%s" % name)
         return response
 
     @app.post("/logout")
@@ -684,7 +713,8 @@ def create_app():
         ids = [c.upper() for c in payload.get("cve_ids") or [] if isinstance(c, str)]
         con = db.connect()
         try:
-            names = {u["username"]: u["display_name"] or u["username"] for u in users.list_users(con)}
+            names = {u["username"]: u["display_name"] or u["username"] for u in users.list_users(con)
+                     if u["role"] != users.PENDING}
             owner = {"admin": "admin", **names}.get(_text(payload, "to", 60).lower())
             if owner is None:
                 raise HTTPException(status_code=404, detail="compte inconnu")

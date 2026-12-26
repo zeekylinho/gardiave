@@ -32,17 +32,15 @@ export function Fix({ cve }: { cve: CveBrief }) {
 function Follow({ cve }: { cve: CveBrief }) {
   return (
     <>
-      {cve.escalated && <span className="tag">aggravée</span>}
-      {cve.status !== "nouvelle" && (
-        <span className="tag">{STATUS_LABEL[cve.status]}{cve.updated_by && `, ${cve.updated_by}`}</span>
-      )}
-      {cve.note && <span className="dim">{cve.note}</span>}
+      {cve.status === "nouvelle" ? <p className="dim">À prendre</p>
+        : <p><span className="who-is">{cve.updated_by || "Quelqu'un"}</span>, {STATUS_LABEL[cve.status]}</p>}
+      {cve.note && <p className="dim">{cve.note}</p>}
     </>
   );
 }
 
 /** Une seule action visible, celle qui suit logiquement. Le reste est dans le menu. */
-function Actions({ cves, act, assign, small }: { cves: CveBrief[]; act: Act; assign: Assign; small?: boolean }) {
+function Actions({ cves, act, assign }: { cves: CveBrief[]; act: Act; assign: Assign }) {
   const [asking, setAsking] = useState<"ignore" | "assign" | null>(null);
   const [busy, setBusy] = useState(false);
   const go = async (status: Status, why = "") => {
@@ -56,15 +54,14 @@ function Actions({ cves, act, assign, small }: { cves: CveBrief[]; act: Act; ass
   if (asking === "assign" && assign) {
     return <AssignForm onAssign={(to) => { setAsking(null); assign(cves, to); }} onCancel={() => setAsking(null)} />;
   }
-  const all = cves.length > 1 ? "Tout " : "";
-  const text = (t: string) => (all ? all + t.toLowerCase() : t);
-  if (cves.every(isDone)) return <div className="act"><button disabled={busy} onClick={() => go("nouvelle")}>{text("Rouvrir")}</button></div>;
+  const text = (one: string, all: string) => (cves.length > 1 ? all : one);
+  if (cves.every(isDone)) return <div className="act"><button disabled={busy} onClick={() => go("nouvelle")}>{text("Rouvrir", "Tout rouvrir")}</button></div>;
   const free = cves.some((c) => c.status === "nouvelle");
   return (
     <div className="act">
       {free
-        ? <button className={small ? "" : "primary"} disabled={busy} onClick={() => go("en_cours")}>{text("Prendre en charge")}</button>
-        : <button className={small ? "" : "primary"} disabled={busy} onClick={() => go("patchee")}>{text("Marquer patchée")}</button>}
+        ? <button disabled={busy} onClick={() => go("en_cours")}>{text("Prendre en charge", "Tout prendre")}</button>
+        : <button disabled={busy} onClick={() => go("patchee")}>{text("Marquer patchée", "Tout est patché")}</button>}
       <Menu label="Autres actions">
         {free && <button onClick={() => go("patchee")}>Déjà patchée</button>}
         {assign && <button onClick={() => setAsking("assign")}>Confier à…</button>}
@@ -86,21 +83,25 @@ function Group({ group, act, assign }: { group: AlertGroup; act: Act; assign: As
       <Score cvss={group.max_cvss} priority={group.priority} kev={group.cves.some((c) => c.kev)}
         done={group.cves.every(isDone)} />
       <div className="alert-body">
-        <p className="alert-meta">
-          {alone ? <Link to={`/cve/${top.id}`}>{top.id}</Link> : <span>{plural(group.count, "faille")}</span>}
-          <span>{formatDate(group.date)}</span>
-          {alone && <Follow cve={top} />}
-        </p>
         <h2>{alone ? <Link to={`/cve/${top.id}`}>{group.techno}</Link> : group.techno}</h2>
         <p>{!alone && "La plus grave : "}{top.title ?? "Sans titre"}</p>
-        {alone ? <Fix cve={top} /> : touched.length > 0 && (
-          <p className="fix">Ta version {touched[0].version!.installed} est touchée par {plural(touched.length, "faille")}</p>
-        )}
-        {!alone && (
-          <button className="link" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
-            {open ? "Replier" : `Voir les ${group.count} failles`}
-          </button>
-        )}
+        <p className="alert-meta">
+          {alone ? <Link to={`/cve/${top.id}`}>{top.id}</Link> : (
+            <button className="link" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+              {open ? "Replier" : `Voir les ${group.count} failles`}
+            </button>
+          )}
+          <span>{formatDate(group.date)}</span>
+          {group.cves.some((c) => c.escalated) && <span>aggravée</span>}
+        </p>
+      </div>
+      <div className="alert-fix">
+        {alone ? <Fix cve={top} /> : touched.length > 0
+          ? <p className="fix">Ta version {touched[0].version!.installed} est touchée par {plural(touched.length, "faille")}</p>
+          : <p className="fix none">Un correctif par faille</p>}
+      </div>
+      <div className="alert-who">
+        {alone ? <Follow cve={top} /> : <p className="dim">{plural(group.cves.filter((c) => c.status === "nouvelle").length, "faille")} à prendre</p>}
       </div>
       <Actions cves={group.cves} act={act} assign={assign} />
       {open && (
@@ -109,11 +110,12 @@ function Group({ group, act, assign }: { group: AlertGroup; act: Act; assign: As
             <li key={c.id}>
               <strong>{c.cvss?.toFixed(1) ?? "?"}</strong>
               <div>
-                <p className="alert-meta"><Link to={`/cve/${c.id}`}>{c.id}</Link>{c.kev && <span className="tag hot">exploitée</span>}<Follow cve={c} /></p>
                 <p>{c.title ?? "Sans titre"}</p>
-                <Fix cve={c} />
+                <p className="alert-meta"><Link to={`/cve/${c.id}`}>{c.id}</Link>{c.kev && <span>exploitée</span>}</p>
               </div>
-              <Actions cves={[c]} act={act} assign={assign} small />
+              <div className="alert-fix"><Fix cve={c} /></div>
+              <div className="alert-who"><Follow cve={c} /></div>
+              <Actions cves={[c]} act={act} assign={assign} />
             </li>
           ))}
         </ul>
@@ -309,7 +311,12 @@ export function AlertsView({ admin }: { admin: boolean }) {
         </div>
       )}
 
-      {shown.map((g) => <Group key={`${g.techno}-${g.date}`} group={g} act={act} assign={admin ? assign : undefined} />)}
+      {shown.length > 0 && (
+        <div className="ledger">
+          <div className="ledger-head" aria-hidden="true"><span>CVSS</span><span>Faille</span><span>Correctif</span><span>Suivi</span></div>
+          {shown.map((g) => <Group key={`${g.techno}-${g.date}`} group={g} act={act} assign={admin ? assign : undefined} />)}
+        </div>
+      )}
 
       {shown.length === 0 && groups.length > 0 && (
         <p className="panel">Aucune alerte ne correspond à ces filtres. <button className="link" onClick={clear}>Tout afficher</button></p>

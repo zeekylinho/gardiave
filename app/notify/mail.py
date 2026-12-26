@@ -50,20 +50,16 @@ def _cve_html(cve: dict, group: AlertGroup) -> str:
 
 
 def _group_html(group: AlertGroup) -> str:
-    color, ink, label = wording.level(group)
+    color, ink, _label = wording.level(group)
     fix = '<div style="font-weight:700;color:#0058a8">%s</div>' % escape(wording.fix(group)) if wording.fix(group) else \
         '<div style="color:#4c6077">%s</div>' % wording.NO_FIX if group.count == 1 else ""
     return """
-<tr><td style="padding:0 24px 12px"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0" style="background:#ffffff"><tr>
-<td width="104" valign="top" bgcolor="%s" style="background:%s;color:%s;padding:14px;%s">
-<div style="font-size:12px;font-weight:700">%s</div><div style="font-size:34px;line-height:40px;font-weight:800">%s</div>
-<div style="font-size:12px;font-weight:700">%s</div></td>
-<td valign="top" style="padding:14px 18px;color:#00203f;font-size:14px;line-height:21px;%s">
-<div style="font-size:17px;font-weight:800;text-transform:uppercase">%s</div><div>%s</div>%s
+<tr><td style="border-top:1px solid #ccd8e5;padding:16px 0"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0"><tr>
+<td width="76" valign="top"><table role="presentation" width="60" cellpadding="0" cellspacing="0"><tr><td align="center" bgcolor="%s" style="background:%s;color:%s;padding:9px 0;font-size:20px;line-height:24px;font-weight:800;%s">%s</td></tr></table></td>
+<td valign="top" style="color:#00203f;font-size:14px;line-height:21px;%s">
+<div style="font-size:16px;font-weight:700">%s</div><div>%s</div>%s
 <div style="color:#4c6077;font-size:13px">%s</div></td></tr></table></td></tr>""" % (
-        color, color, ink, _FONT, label, wording.score(group), "Exploitée" if wording.exploited(group) else "&nbsp;",
-        _FONT, escape(group.techno), escape(wording.title(group)),
-        fix,
+        color, color, ink, _FONT, wording.score(group), _FONT, escape(group.techno), escape(wording.title(group)), fix,
         "<br>".join(_cve_html(cve, group) for cve in group.cves))
 
 
@@ -72,8 +68,9 @@ def render_html(groups: list[AlertGroup]) -> str:
 <table role="presentation" width="100%%" cellpadding="0" cellspacing="0" bgcolor="#e8eef5"><tr><td align="center">
 <table role="presentation" width="640" cellpadding="0" cellspacing="0" style="max-width:640px;width:100%%">
 <tr><td bgcolor="#00203f" style="background:#00203f;border-bottom:4px solid #e1cf17;padding:16px 24px;color:#ffffff;font-size:18px;font-weight:800;%s">GARDIAVE</td></tr>
-<tr><td style="padding:24px 24px 16px;color:#00203f;font-size:24px;line-height:30px;font-weight:800;%s">%s</td></tr>%s
-<tr><td style="padding:8px 24px 32px"><a href="%s/alertes" style="display:inline-block;background:#01315f;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:13px 22px;%s">Traiter dans Gardiave</a></td></tr>
+<tr><td bgcolor="#ffffff" style="background:#ffffff;padding:24px"><table role="presentation" width="100%%" cellpadding="0" cellspacing="0">
+<tr><td style="padding:0 0 18px;color:#00203f;font-size:22px;line-height:28px;font-weight:800;%s">%s</td></tr>%s
+<tr><td style="border-top:1px solid #ccd8e5;padding:20px 0 4px"><a href="%s/alertes" style="display:inline-block;background:#01315f;color:#ffffff;text-decoration:none;font-size:15px;font-weight:700;padding:13px 22px;%s">Traiter dans Gardiave</a></td></tr></table></td></tr>
 </table></td></tr></table></body></html>""" % (
         _FONT, _FONT, escape(wording.headline(groups)), "".join(_group_html(g) for g in wording.worst_first(groups)),
         escape(config.PUBLIC_BASE_URL.rstrip("/")), _FONT)

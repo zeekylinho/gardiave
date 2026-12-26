@@ -33,6 +33,8 @@ def _source(request: Request) -> str:
 
 
 def open_session(con, username: str, role: str) -> str:
+    if role not in users.ROLES:
+        raise ValueError("pas de session pour le rôle %s" % role)
     token = secrets.token_urlsafe(32)
     now = util.now_utc()
     con.execute("DELETE FROM sessions WHERE expires_at < ?", (util.iso(now),))
@@ -67,6 +69,13 @@ class Guard:
     def _failed(self, source: str) -> None:
         self._failures.setdefault(source, []).append(time.monotonic())
 
+    def attempt(self, request: Request) -> None:
+        """Compte une demande de compte comme un essai : meme frein, meme adresse."""
+        source = _source(request)
+        if self._limited(source):
+            raise HTTPException(status_code=429, detail="trop d'essais, réessaie dans quelques minutes")
+        self._failed(source)
+
     def login(self, request: Request, username: str, password: str) -> tuple[dict, str]:
         if not config.ADMIN_PASSWORD:
             raise HTTPException(status_code=503, detail="ADMIN_PASSWORD non configuré : connexion désactivée")
@@ -85,6 +94,8 @@ class Guard:
             if not user:
                 self._failed(source)
                 raise HTTPException(status_code=401, detail="identifiant ou mot de passe incorrect")
+            if user["role"] == users.PENDING:
+                raise HTTPException(status_code=403, detail="ton compte attend l'accord d'un administrateur")
             return user, open_session(con, user["username"], user["role"])
         finally:
             con.close()
